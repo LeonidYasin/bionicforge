@@ -174,6 +174,9 @@
       <label>Titanium MCP URL
         <input type="url" name="titanium_url" placeholder="http://127.0.0.1:8775/mcp">
       </label>
+      <label>Макс. шагов за ход (0 = адаптивно по прогрессу)
+        <input type="number" name="max_agent_steps" min="0" max="200" step="1">
+      </label>
       <label class="checkbox-row">
         <input type="checkbox" name="confirm_destructive">
         <span>Подтверждать опасные shell-команды перед запуском</span>

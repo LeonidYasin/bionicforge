@@ -437,8 +437,25 @@
       <div class="timeline"></div>
       <div class="tools-wrap"></div>
       <div class="msg-body"></div>
+      <div class="card-live-foot" hidden><span class="pulse-dot" aria-hidden="true"></span><span class="live-foot-text"></span></div>
     `;
     return card;
+  }
+
+  function addContinueButton(card, promptText = 'продолжи с места остановки') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip-btn primary';
+    btn.textContent = '▶ Продолжить';
+    btn.onclick = () => {
+      btn.remove();
+      sendTurn(promptText);
+    };
+    card.appendChild(btn);
+  }
+
+  function shortModelLabel(m) {
+    return String(m || '').replace(/^(pc|phone|cloud)\//, '');
   }
 
   function renderSessionMessages(sess) {
@@ -461,7 +478,7 @@
       } else if (m.role === 'assistant') {
         if (!currentCard) {
           currentCard = createAssistantCard();
-          if (sess?.model) currentCard.querySelector('.meta-label').textContent = sess.model;
+          if (sess?.model) currentCard.querySelector('.meta-label').textContent = shortModelLabel(sess.model);
           els.messages.appendChild(currentCard);
         }
         const timeline = currentCard.querySelector('.timeline');
@@ -508,12 +525,16 @@
     if (last && currentCard && (last.role === 'tool' || (last.role === 'assistant' && last.tool_calls && last.tool_calls.length > 0))) {
       const note = document.createElement('div');
       note.className = 'pill warn';
-      note.textContent = '⏸ Ответ не завершён (прервано). Отправьте «продолжи» при необходимости.';
+      note.textContent = '⏸ Ответ не завершён (прервано).';
       currentCard.appendChild(note);
+      addContinueButton(currentCard);
     } else if (currentCard && last?.role === 'assistant') {
       const metaEl = currentCard.querySelector('.meta-label');
       if (metaEl && !metaEl.textContent.includes('✓')) {
         metaEl.textContent = metaEl.textContent ? `${metaEl.textContent} · ✓` : '✓';
+      }
+      if (typeof last.content === 'string' && last.content.includes('Достигнут лимит шагов')) {
+        addContinueButton(currentCard);
       }
     }
     scrollBottom();
@@ -758,7 +779,16 @@
     let activeBody = card.querySelector('.msg-body');
     const metaEl = card.querySelector('.meta-label');
     const traceDet = card.querySelector('.trace-box');
+    const traceSum = traceDet.querySelector('summary');
     const tracePre = card.querySelector('.reasoning-pre');
+    const cardFoot = card.querySelector('.card-live-foot');
+    const cardFootText = card.querySelector('.live-foot-text');
+    const setCardStep = (txt) => {
+      if (!cardFoot) return;
+      cardFoot.hidden = !txt;
+      if (txt) cardFootText.textContent = txt;
+    };
+    setCardStep('Подключаюсь к модели…');
 
     let stepContent = '';
     let allContent = '';
@@ -800,8 +830,10 @@
               localStorage.setItem('bf_session_id', ev.session_id);
             }
             if (ev.type === 'meta') {
-              metaEl.textContent = `${ev.backend || ''} · ${ev.model || ''}`;
-              setTurnStatus(true, `${ev.model || 'Модель'} обрабатывает запрос…`);
+              const sm = shortModelLabel(ev.model);
+              metaEl.textContent = sm;
+              setTurnStatus(true, `${sm || 'Модель'} обрабатывает запрос…`);
+              setCardStep('Генерация ответа…');
               updateMeter(ev.tokens || 0, ev.window || 16384);
             } else if (ev.type === 'compacted') {
               const info = document.createElement('div');
@@ -811,9 +843,12 @@
               updateMeter(ev.tokens || 0, ev.window || 16384);
             } else if (ev.type === 'reasoning') {
               traceDet.hidden = false;
+              traceSum.textContent = `Размышления (шаг ${ev.step || currentStep}…)`;
               tracePre.textContent += ev.text || '';
               setTurnStatus(true, `Шаг ${ev.step || currentStep}: размышляет…`);
+              setCardStep(`Шаг ${ev.step || currentStep}: размышляет…`);
             } else if (ev.type === 'content') {
+              if (!traceDet.hidden) traceSum.textContent = 'Размышления ✓';
               if (!activeBody) {
                 activeBody = document.createElement('div');
                 activeBody.className = 'msg-body';
@@ -824,8 +859,10 @@
               card.dataset.rawText = allContent;
               activeBody.innerHTML = renderRichText(stepContent);
               setTurnStatus(true, 'Печатает ответ…');
+              setCardStep('Печатает ответ…');
               scrollFollow(card);
             } else if (ev.type === 'tool_start') {
+              if (!traceDet.hidden) traceSum.textContent = 'Размышления ✓';
               currentStep = ev.step || currentStep;
               if (stepContent) {
                 if (activeBody && activeBody === card.querySelector('.msg-body')) {
@@ -841,7 +878,9 @@
               activeToolDet = addToolEntry(card, ev.tool, ev.args, 'выполнение…', timeline);
               const brief = activeToolDet.dataset.toolBrief || '';
               updateToolSummary(activeToolDet, '⏳', ev.tool, brief, 'running');
-              setTurnStatus(true, `Шаг ${currentStep}: ${ev.tool}${brief ? ' · ' + brief : ''}…`);
+              const lbl = `Шаг ${currentStep}: ${ev.tool}${brief ? ' · ' + brief : ''}…`;
+              setTurnStatus(true, lbl);
+              setCardStep(lbl);
               scrollFollow(card);
             } else if (ev.type === 'tool_end') {
               if (activeToolDet) {
@@ -851,9 +890,11 @@
                 updateToolSummary(activeToolDet, isErr ? '✗' : '✓', activeToolDet.dataset.toolName || ev.tool, activeToolDet.dataset.toolBrief || '', isErr ? 'err' : '');
               }
               activeToolDet = null;
-              setTurnStatus(true, `Шаг ${currentStep}: инструмент завершён, жду модель…`);
+              setTurnStatus(true, `Шаг ${currentStep} завершён — следующий шаг модели…`);
+              setCardStep(`Шаг ${currentStep} завершён — модель решает дальше…`);
             } else if (ev.type === 'approval_required') {
               setTurnStatus(true, 'Ожидает подтверждения команды…');
+              setCardStep('Ожидает подтверждения команды…');
               openApprovalModal(ev.command);
             } else if (ev.type === 'error') {
               const errBox = document.createElement('div');
@@ -861,15 +902,26 @@
               errBox.textContent = `Ошибка: ${ev.text}`;
               card.appendChild(errBox);
             } else if (ev.type === 'done') {
+              if (!traceDet.hidden) traceSum.textContent = 'Размышления ✓';
+              setCardStep('');
               const sec = Math.max(1, Math.round((Date.now() - turnStartedAt) / 1000));
-              metaEl.textContent = `${metaEl.textContent || ev.model || ''} · ✓ ${sec}с`;
+              metaEl.textContent = `${metaEl.textContent || shortModelLabel(ev.model) || ''} · ✓ ${sec}с`;
+              if (allContent.includes('Достигнут лимит шагов')) {
+                addContinueButton(card);
+              }
               if (ev.tokens) updateMeter(ev.tokens, ev.window || 16384);
             }
           }
         }
       }
     } catch (err) {
-      if (err.name !== 'AbortError') {
+      if (err.name === 'AbortError') {
+        const stopBox = document.createElement('div');
+        stopBox.className = 'pill warn';
+        stopBox.textContent = '⏹ Остановлено пользователем.';
+        card.appendChild(stopBox);
+        addContinueButton(card);
+      } else {
         if (activeBody) activeBody.textContent = `Ошибка: ${err.message}`;
         sendDiagLog('error', `chat stream error: ${err.message}`);
       }
@@ -877,6 +929,7 @@
       state.streaming = false;
       turnStartedAt = 0;
       setTurnStatus(false);
+      setCardStep('');
       els.btnSend.hidden = false;
       els.btnStop.hidden = true;
       state.abortCtrl = null;
@@ -965,6 +1018,7 @@
       payload[k] = v;
     }
     payload.confirm_destructive = Boolean(els.settingsForm.elements.namedItem('confirm_destructive').checked);
+    payload.max_agent_steps = Math.max(0, parseInt(payload.max_agent_steps ?? '0', 10) || 0);
     await api('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

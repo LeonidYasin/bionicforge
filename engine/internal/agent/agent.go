@@ -272,16 +272,23 @@ func RunTurn(
 		Approved: approvedCmds,
 	}
 
-	maxSteps := cfg.MaxAgentSteps
-	if maxSteps <= 0 {
-		maxSteps = 16
+	softBudget := cfg.MaxAgentSteps
+	if softBudget <= 0 {
+		softBudget = 64
+	} else if softBudget == 16 {
+		// Legacy v1.0.0 default expands dynamically on real progress
+		softBudget = 32
+	}
+	hardCeiling := max(96, softBudget*3)
+	if cfg.MaxAgentSteps <= 0 {
+		hardCeiling = 128
 	}
 
 	var sigHistory []string
 	loopNudges := 0
 	toolDefs := tools.Definitions()
 
-	for step := 1; step <= maxSteps; step++ {
+	for step := 1; step <= softBudget; step++ {
 		compacted, est, _ := CompactSession(ctx, cfg, store, target, sess, false)
 		if compacted {
 			emit(Event{Type: "compacted", Tokens: est, Window: target.ContextWindow, Text: fmt.Sprintf("Автосжатие контекста → ~%d токенов", est)})
@@ -384,9 +391,14 @@ func RunTurn(
 			})
 		}
 		_ = store.SaveSession(*sess)
+
+		// Dynamically extend budget when making real loop-free progress
+		if step == softBudget && softBudget < hardCeiling && loopNudges == 0 {
+			softBudget = min(hardCeiling, softBudget+16)
+		}
 	}
 
-	limitNote := fmt.Sprintf("Достигнут лимит шагов агента (%d) для одного хода. Нажмите «Продолжить» или уточните задачу.", maxSteps)
+	limitNote := fmt.Sprintf("Достигнут лимит шагов (%d) для одного хода. Нажмите «Продолжить» или уточните задачу.", softBudget)
 	sess.Messages = append(sess.Messages, memory.Message{Role: "assistant", Content: limitNote, Timestamp: time.Now().Unix()})
 	_ = store.SaveSession(*sess)
 	emit(Event{Type: "content", Text: "\n\n" + limitNote})

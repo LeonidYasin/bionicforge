@@ -14,8 +14,8 @@ import (
 
 const (
 	AppName     = "BionicForge"
-	AppVersion  = "1.0.6"
-	VersionCode = 7
+	AppVersion  = "1.0.7"
+	VersionCode = 8
 	PackageID   = "com.bionicforge.agent"
 )
 
@@ -74,7 +74,7 @@ func Default(dataDir string) Config {
 		SSHKeyPath:         filepath.Join(dataDir, "ssh_id_ed25519"),
 		TubePilotURL:       "http://127.0.0.1:8778/mcp",
 		TitaniumURL:        "http://127.0.0.1:8775/mcp",
-		MaxAgentSteps:      16,
+		MaxAgentSteps:      0, // 0 = dynamic progress-driven budget
 		ConfirmDestructive: true,
 	}
 }

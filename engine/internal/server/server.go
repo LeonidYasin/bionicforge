@@ -151,7 +151,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(next.SSHKeyPath) == "" {
 		next.SSHKeyPath = s.cfg.SSHKeyPath
 	}
-	if next.MaxAgentSteps <= 0 {
+	if next.MaxAgentSteps < 0 {
 		next.MaxAgentSteps = s.cfg.MaxAgentSteps
 	}
 	if next.CloudKey == "••••••" {
