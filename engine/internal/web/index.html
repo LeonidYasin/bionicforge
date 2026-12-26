@@ -53,6 +53,11 @@
   </main>
 
   <footer class="composer-wrap">
+    <div id="turn-status" class="turn-status" hidden aria-live="polite">
+      <span class="pulse-dot" aria-hidden="true"></span>
+      <span id="turn-status-text">Выполняется…</span>
+      <span id="turn-elapsed" class="turn-elapsed">0с</span>
+    </div>
     <div id="attachment-strip" class="attachment-strip" hidden></div>
     <form id="chat-form" class="composer">
       <button type="button" id="btn-attach" class="attach-btn" title="Прикрепить фото (Vision)" aria-label="Прикрепить фото">

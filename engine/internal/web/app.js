@@ -35,6 +35,9 @@
     promptInput: document.getElementById('prompt-input'),
     imageInput: document.getElementById('image-input'),
     attStrip: document.getElementById('attachment-strip'),
+    turnStatus: document.getElementById('turn-status'),
+    turnStatusText: document.getElementById('turn-status-text'),
+    turnElapsed: document.getElementById('turn-elapsed'),
     btnSend: document.getElementById('btn-send'),
     btnStop: document.getElementById('btn-stop'),
     settingsForm: document.getElementById('settings-form'),
@@ -389,6 +392,26 @@
     els.btnCompact.title = `Контекст: ~${tokens} / ${win} токенов (нажмите для сжатия)`;
   }
 
+  function summarizeToolArgs(name, rawArgs) {
+    try {
+      const obj = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
+      const val = obj?.command || obj?.path || obj?.url || obj?.pattern || obj?.query || obj?.tool || obj?.title || '';
+      if (val) {
+        const s = String(val).replace(/\s+/g, ' ').trim();
+        return s.length > 36 ? s.slice(0, 36) + '…' : s;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function updateToolSummary(det, icon, name, brief, cls) {
+    if (!det) return;
+    det.classList.remove('running', 'err');
+    if (cls) det.classList.add(cls);
+    const label = brief ? `${icon} ${name}: ${brief}` : `${icon} ${name}`;
+    det.querySelector('summary').textContent = label;
+  }
+
   function createAssistantCard() {
     const card = document.createElement('article');
     card.className = 'msg assistant';
@@ -402,6 +425,7 @@
         </div>
       </div>
       <details class="trace-box" hidden><summary>Размышления</summary><pre class="reasoning-pre"></pre></details>
+      <div class="timeline"></div>
       <div class="tools-wrap"></div>
       <div class="msg-body"></div>
     `;
@@ -420,6 +444,7 @@
     }
 
     let currentCard = null;
+    const toolMap = new Map();
     for (const m of msgs) {
       if (m.role === 'user') {
         currentCard = null;
@@ -427,23 +452,59 @@
       } else if (m.role === 'assistant') {
         if (!currentCard) {
           currentCard = createAssistantCard();
+          if (sess?.model) currentCard.querySelector('.meta-label').textContent = sess.model;
           els.messages.appendChild(currentCard);
         }
+        const timeline = currentCard.querySelector('.timeline');
         if (m.reasoning_content) {
           const det = currentCard.querySelector('.trace-box');
           det.hidden = false;
-          det.querySelector('.reasoning-pre').textContent += m.reasoning_content;
-        }
-        for (const tc of (m.tool_calls || [])) {
-          addToolEntry(currentCard, tc.function?.name || 'tool', tc.function?.arguments || '', '');
+          det.querySelector('.reasoning-pre').textContent += (det.querySelector('.reasoning-pre').textContent ? '\n---\n' : '') + m.reasoning_content;
         }
         if (typeof m.content === 'string' && m.content) {
-          currentCard.dataset.rawText = (currentCard.dataset.rawText ? currentCard.dataset.rawText + '\n' : '') + m.content;
-          currentCard.querySelector('.msg-body').innerHTML = renderRichText(currentCard.dataset.rawText);
+          currentCard.dataset.rawText = (currentCard.dataset.rawText ? currentCard.dataset.rawText + '\n\n' : '') + m.content;
+          if (m.tool_calls && m.tool_calls.length > 0) {
+            const seg = document.createElement('div');
+            seg.className = 'msg-body';
+            seg.innerHTML = renderRichText(m.content);
+            timeline.appendChild(seg);
+          } else {
+            currentCard.querySelector('.msg-body').innerHTML = renderRichText(m.content);
+          }
+        }
+        for (const tc of (m.tool_calls || [])) {
+          const name = tc.function?.name || 'tool';
+          const rawArgs = tc.function?.arguments || '';
+          const det = addToolEntry(currentCard, name, rawArgs, '⏸ не завершён (сессия прервана)', timeline);
+          updateToolSummary(det, '⏸', name, summarizeToolArgs(name, rawArgs), 'err');
+          if (tc.id) toolMap.set(tc.id, { det, name, rawArgs });
+          det.dataset.toolName = name;
+          det.dataset.toolBrief = summarizeToolArgs(name, rawArgs);
         }
       } else if (m.role === 'tool' && currentCard) {
-        const lastPre = currentCard.querySelector('.tools-wrap details:last-child .tool-out');
-        if (lastPre) lastPre.textContent = m.content || '';
+        const entry = m.tool_call_id ? toolMap.get(m.tool_call_id) : null;
+        const det = entry?.det || currentCard.querySelector('.timeline details.tool-box:last-of-type');
+        if (det) {
+          const outText = m.content || '';
+          det.querySelector('.tool-out').textContent = outText;
+          const isErr = /^(exit=|error:|SSH auth|SSH dial)/i.test(outText.trim());
+          const tName = det.dataset.toolName || entry?.name || 'tool';
+          const tBrief = det.dataset.toolBrief || '';
+          updateToolSummary(det, isErr ? '✗' : '✓', tName, tBrief, isErr ? 'err' : '');
+        }
+      }
+    }
+
+    const last = msgs[msgs.length - 1];
+    if (last && currentCard && (last.role === 'tool' || (last.role === 'assistant' && last.tool_calls && last.tool_calls.length > 0))) {
+      const note = document.createElement('div');
+      note.className = 'pill warn';
+      note.textContent = '⏸ Ответ не завершён (прервано). Отправьте «продолжи» при необходимости.';
+      currentCard.appendChild(note);
+    } else if (currentCard && last?.role === 'assistant') {
+      const metaEl = currentCard.querySelector('.meta-label');
+      if (metaEl && !metaEl.textContent.includes('✓')) {
+        metaEl.textContent = metaEl.textContent ? `${metaEl.textContent} · ✓` : '✓';
       }
     }
     scrollBottom();
@@ -484,11 +545,14 @@
     scrollBottom();
   }
 
-  function addToolEntry(card, name, args, out) {
+  function addToolEntry(card, name, args, out, containerOverride) {
     const det = document.createElement('details');
     det.className = 'tool-box';
-    det.innerHTML = `<summary>Инструмент: ${escapeHTML(name)}</summary><pre class="tool-args">${escapeHTML(args)}</pre><pre class="tool-out">${escapeHTML(out || 'выполнение…')}</pre>`;
-    card.querySelector('.tools-wrap').appendChild(det);
+    const brief = summarizeToolArgs(name, args);
+    det.dataset.toolName = name;
+    det.dataset.toolBrief = brief;
+    det.innerHTML = `<summary>${escapeHTML(brief ? `${name}: ${brief}` : name)}</summary><pre class="tool-args">${escapeHTML(args)}</pre><pre class="tool-out">${escapeHTML(out || 'выполнение…')}</pre>`;
+    (containerOverride || card.querySelector('.timeline') || card.querySelector('.tools-wrap')).appendChild(det);
     return det;
   }
 
@@ -584,6 +648,30 @@
   }
 
   // --- Send & SSE Stream ---
+  let turnTimerId = null;
+  let turnStartedAt = 0;
+
+  function setTurnStatus(active, text) {
+    if (!els.turnStatus) return;
+    if (!active) {
+      els.turnStatus.hidden = true;
+      if (turnTimerId) {
+        clearInterval(turnTimerId);
+        turnTimerId = null;
+      }
+      return;
+    }
+    if (!turnStartedAt) turnStartedAt = Date.now();
+    els.turnStatus.hidden = false;
+    if (text) els.turnStatusText.textContent = text;
+    const upd = () => {
+      const sec = Math.max(0, Math.floor((Date.now() - turnStartedAt) / 1000));
+      els.turnElapsed.textContent = `${sec}с`;
+    };
+    upd();
+    if (!turnTimerId) turnTimerId = setInterval(upd, 1000);
+  }
+
   async function sendTurn(text, imagesOverride, skipUserRender = false) {
     if (state.streaming) return;
     const imgs = imagesOverride ?? [...state.images];
@@ -600,19 +688,24 @@
     }
 
     state.streaming = true;
+    turnStartedAt = Date.now();
+    setTurnStatus(true, 'Подключаюсь к модели…');
     els.btnSend.hidden = true;
     els.btnStop.hidden = false;
     state.abortCtrl = new AbortController();
 
     const card = createAssistantCard();
     els.messages.appendChild(card);
-    const bodyEl = card.querySelector('.msg-body');
+    const timeline = card.querySelector('.timeline');
+    let activeBody = card.querySelector('.msg-body');
     const metaEl = card.querySelector('.meta-label');
     const traceDet = card.querySelector('.trace-box');
     const tracePre = card.querySelector('.reasoning-pre');
 
-    let fullContent = '';
+    let stepContent = '';
+    let allContent = '';
     let activeToolDet = null;
+    let currentStep = 1;
 
     try {
       const resp = await fetch('/api/chat/stream', {
@@ -650,6 +743,7 @@
             }
             if (ev.type === 'meta') {
               metaEl.textContent = `${ev.backend || ''} · ${ev.model || ''}`;
+              setTurnStatus(true, `${ev.model || 'Модель'} обрабатывает запрос…`);
               updateMeter(ev.tokens || 0, ev.window || 16384);
             } else if (ev.type === 'compacted') {
               const info = document.createElement('div');
@@ -660,20 +754,48 @@
             } else if (ev.type === 'reasoning') {
               traceDet.hidden = false;
               tracePre.textContent += ev.text || '';
+              setTurnStatus(true, `Шаг ${ev.step || currentStep}: размышляет…`);
             } else if (ev.type === 'content') {
-              fullContent += ev.text || '';
-              card.dataset.rawText = fullContent;
-              bodyEl.innerHTML = renderRichText(fullContent);
+              if (!activeBody) {
+                activeBody = document.createElement('div');
+                activeBody.className = 'msg-body';
+                timeline.appendChild(activeBody);
+              }
+              stepContent += ev.text || '';
+              allContent += ev.text || '';
+              card.dataset.rawText = allContent;
+              activeBody.innerHTML = renderRichText(stepContent);
+              setTurnStatus(true, 'Печатает ответ…');
               scrollBottom();
             } else if (ev.type === 'tool_start') {
-              activeToolDet = addToolEntry(card, ev.tool, ev.args, 'выполнение…');
+              currentStep = ev.step || currentStep;
+              if (stepContent) {
+                if (activeBody && activeBody === card.querySelector('.msg-body')) {
+                  timeline.appendChild(activeBody);
+                  const tailBody = document.createElement('div');
+                  tailBody.className = 'msg-body';
+                  card.appendChild(tailBody);
+                }
+                stepContent = '';
+                activeBody = null;
+                allContent += '\n\n';
+              }
+              activeToolDet = addToolEntry(card, ev.tool, ev.args, 'выполнение…', timeline);
+              const brief = activeToolDet.dataset.toolBrief || '';
+              updateToolSummary(activeToolDet, '⏳', ev.tool, brief, 'running');
+              setTurnStatus(true, `Шаг ${currentStep}: ${ev.tool}${brief ? ' · ' + brief : ''}…`);
               scrollBottom();
             } else if (ev.type === 'tool_end') {
               if (activeToolDet) {
-                activeToolDet.querySelector('.tool-out').textContent = ev.output || '';
+                const outTxt = ev.output || '';
+                activeToolDet.querySelector('.tool-out').textContent = outTxt;
+                const isErr = /^(exit=|error:|SSH auth|SSH dial)/i.test(outTxt.trim());
+                updateToolSummary(activeToolDet, isErr ? '✗' : '✓', activeToolDet.dataset.toolName || ev.tool, activeToolDet.dataset.toolBrief || '', isErr ? 'err' : '');
               }
               activeToolDet = null;
+              setTurnStatus(true, `Шаг ${currentStep}: инструмент завершён, жду модель…`);
             } else if (ev.type === 'approval_required') {
+              setTurnStatus(true, 'Ожидает подтверждения команды…');
               openApprovalModal(ev.command);
             } else if (ev.type === 'error') {
               const errBox = document.createElement('div');
@@ -681,6 +803,8 @@
               errBox.textContent = `Ошибка: ${ev.text}`;
               card.appendChild(errBox);
             } else if (ev.type === 'done') {
+              const sec = Math.max(1, Math.round((Date.now() - turnStartedAt) / 1000));
+              metaEl.textContent = `${metaEl.textContent || ev.model || ''} · ✓ ${sec}с`;
               if (ev.tokens) updateMeter(ev.tokens, ev.window || 16384);
             }
           }
@@ -688,11 +812,13 @@
       }
     } catch (err) {
       if (err.name !== 'AbortError') {
-        bodyEl.textContent = `Ошибка: ${err.message}`;
+        if (activeBody) activeBody.textContent = `Ошибка: ${err.message}`;
         sendDiagLog('error', `chat stream error: ${err.message}`);
       }
     } finally {
       state.streaming = false;
+      turnStartedAt = 0;
+      setTurnStatus(false);
       els.btnSend.hidden = false;
       els.btnStop.hidden = true;
       state.abortCtrl = null;
