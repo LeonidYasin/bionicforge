@@ -685,6 +685,26 @@
     els.settingsMsg.hidden = false;
   });
 
+  document.getElementById('btn-copy-ps')?.addEventListener('click', async () => {
+    const pub = els.sshPubKey.value.trim();
+    if (!pub) return;
+    const cmd = `$d="$HOME\\.ssh"; New-Item -ItemType Directory -Force $d | Out-Null; Add-Content -Path "$d\\authorized_keys" -Value '${pub}'`;
+    await navigator.clipboard?.writeText(cmd);
+    els.settingsMsg.textContent = 'PowerShell-команда скопирована: выполните её на ПК.';
+    els.settingsMsg.hidden = false;
+  });
+
+  document.getElementById('btn-test-ssh')?.addEventListener('click', async () => {
+    els.settingsMsg.textContent = 'Проверка SSH соединения с ПК…';
+    els.settingsMsg.hidden = false;
+    try {
+      const res = await api('/api/ssh/test', { method: 'POST' });
+      els.settingsMsg.textContent = res.ok ? `SSH подключён: ${res.output}` : `SSH ошибка: ${res.output}`;
+    } catch (err) {
+      els.settingsMsg.textContent = `Ошибка теста SSH: ${err.message}`;
+    }
+  });
+
   // --- Knowledge RAG Manager ---
   async function refreshKnowledge() {
     const data = await api('/api/knowledge');

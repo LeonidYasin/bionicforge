@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -13,8 +15,10 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -118,6 +122,10 @@ func Definitions() []any {
 		fn("web_fetch", "Fetch an HTTP/HTTPS page or API response as clean text (max 10 KB).", map[string]any{
 			"url": map[string]any{"type": "string"},
 		}, []string{"url"}),
+		fn("download_file", "Download any HTTP/HTTPS file (APK, archive, script, binary) directly to phone storage.", map[string]any{
+			"url":  map[string]any{"type": "string", "description": "HTTP/HTTPS download URL"},
+			"path": map[string]any{"type": "string", "description": "Target path on device (default /storage/emulated/0/Download/<filename>)"},
+		}, []string{"url"}),
 		fn("inspect_image", "Inspect an image file (PNG/JPEG/WebP) from disk using the active Vision model.", map[string]any{
 			"path":     map[string]any{"type": "string", "description": "Image file path on device"},
 			"question": map[string]any{"type": "string", "description": "Specific question about the image (optional)"},
@@ -200,6 +208,8 @@ func (r *Runner) Execute(ctx context.Context, name string, rawArgs string) (stri
 		return fmt.Sprintf("Saved memory %s (%s)", it.ID, it.Title), nil
 	case "web_fetch":
 		return webFetch(ctx, strArg(args, "url")), nil
+	case "download_file":
+		return r.downloadFile(ctx, cfg, strArg(args, "url"), strArg(args, "path")), nil
 	case "inspect_image":
 		return inspectImage(ctx, cfg, strArg(args, "path"), strArg(args, "question")), nil
 	default:
@@ -454,6 +464,9 @@ func (r *Runner) pcSSH(ctx context.Context, cfg config.Config, command string, t
 	}
 	client, err := ssh.Dial("tcp", addr, sshCfg)
 	if err != nil {
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			return fmt.Sprintf("SSH auth rejected for %s@%s. Open BionicForge Settings -> Копировать команду для ПК and run it once on the Windows PC to authorize BionicForge's public key.", cfg.SSHUser, addr)
+		}
 		return fmt.Sprintf("SSH dial error (%s): %v", addr, err)
 	}
 	defer client.Close()
@@ -583,6 +596,81 @@ func webFetch(ctx context.Context, url string) string {
 		txt = nlRe.ReplaceAllString(txt, "\n\n")
 	}
 	return fmt.Sprintf("HTTP %d\n%s", resp.StatusCode, capBytes(strings.TrimSpace(txt), MaxWebBytes))
+}
+
+func TestSSHConnection(ctx context.Context, cfg config.Config) string {
+	r := &Runner{Cfg: func() config.Config { return cfg }}
+	return r.pcSSH(ctx, cfg, "Write-Output \"OK:$env:COMPUTERNAME:$env:USERNAME\"", 12)
+}
+
+func (r *Runner) downloadFile(ctx context.Context, cfg config.Config, rawURL, rawPath string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return "error: url must start with http:// or https://"
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Sprintf("error parsing url: %v", err)
+	}
+
+	dest := strings.TrimSpace(rawPath)
+	dlDir := "/storage/emulated/0/Download"
+	if _, stErr := os.Stat(dlDir); stErr != nil {
+		dlDir = cfg.WorkspaceDir
+	}
+	fname := path.Base(u.Path)
+	if fname == "" || fname == "." || fname == "/" {
+		fname = "downloaded.bin"
+	}
+	if dest == "" {
+		dest = filepath.Join(dlDir, fname)
+	} else if strings.HasSuffix(dest, "/") {
+		dest = filepath.Join(resolvePath(cfg.WorkspaceDir, dest), fname)
+	} else {
+		dest = resolvePath(cfg.WorkspaceDir, dest)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return fmt.Sprintf("error creating directory for %s: %v", dest, err)
+	}
+
+	dlCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(dlCtx, "GET", rawURL, nil)
+	if err != nil {
+		return fmt.Sprintf("error creating request: %v", err)
+	}
+	req.Header.Set("User-Agent", "BionicForge/1.0.3")
+	c := &http.Client{Timeout: 180 * time.Second}
+	resp, err := c.Do(req)
+	if err != nil {
+		return fmt.Sprintf("download error: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Sprintf("download failed HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+
+	part := dest + ".part"
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fmt.Sprintf("error opening %s: %v", part, err)
+	}
+	hasher := sha256.New()
+	const maxDownloadBytes = 256 * 1024 * 1024
+	n, copyErr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(resp.Body, maxDownloadBytes))
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(part)
+		return fmt.Sprintf("download write error: copy=%v close=%v", copyErr, closeErr)
+	}
+	if err := os.Rename(part, dest); err != nil {
+		_ = os.Remove(part)
+		return fmt.Sprintf("rename error: %v", err)
+	}
+	return fmt.Sprintf("Downloaded %d bytes to %s (HTTP %d, content-type=%s, sha256=%s)",
+		n, dest, resp.StatusCode, resp.Header.Get("Content-Type"), hex.EncodeToString(hasher.Sum(nil))[:16])
 }
 
 func inspectImage(ctx context.Context, cfg config.Config, rawPath, question string) string {

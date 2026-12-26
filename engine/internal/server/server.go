@@ -64,6 +64,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("PUT /api/config", s.handlePutConfig)
 	s.mux.HandleFunc("POST /api/ssh/keygen", s.handleSSHKeygen)
+	s.mux.HandleFunc("POST /api/ssh/test", s.handleSSHTest)
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	s.mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
@@ -182,6 +183,14 @@ func (s *Server) handleSSHKeygen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"public_key": pub})
+}
+
+func (s *Server) handleSSHTest(w http.ResponseWriter, r *http.Request) {
+	cfg := s.getConfig()
+	res := tools.TestSSHConnection(r.Context(), cfg)
+	ok := strings.HasPrefix(strings.TrimSpace(res), "OK:")
+	s.hub.Log("tools", map[bool]string{true: "info", false: "warn"}[ok], "SSH test: "+strings.TrimSpace(res), nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "output": strings.TrimSpace(res)})
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
