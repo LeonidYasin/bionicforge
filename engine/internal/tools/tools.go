@@ -137,6 +137,18 @@ func Definitions() []any {
 			"path":     map[string]any{"type": "string", "description": "Image file path on device"},
 			"question": map[string]any{"type": "string", "description": "Specific question about the image (optional)"},
 		}, []string{"path"}),
+		fn("android_init_project", "Scaffold a ready-to-compile standalone Android Java app project on the phone.", map[string]any{
+			"path":       map[string]any{"type": "string", "description": "Project directory (relative to workspace or absolute)"},
+			"package_id": map[string]any{"type": "string", "description": "Android package ID (e.g. com.example.hello)"},
+			"app_name":   map[string]any{"type": "string", "description": "App display title"},
+			"min_sdk":    map[string]any{"type": "integer", "description": "Minimum SDK (default 26)"},
+			"text":       map[string]any{"type": "string", "description": "Optional screen greeting text"},
+		}, []string{"path"}),
+		fn("android_build_apk", "Compile, package, zipalign, and sign a Java Android project directly on the phone into an APK (uses built-in AAPT + ECJ + D8 + ApkSigner).", map[string]any{
+			"path":       map[string]any{"type": "string", "description": "Android project directory"},
+			"output_apk": map[string]any{"type": "string", "description": "Output APK path (default /storage/emulated/0/Download/<slug>-v1.0.0-debug.apk)"},
+			"min_sdk":    map[string]any{"type": "integer", "description": "Minimum SDK for d8 (default 26)"},
+		}, []string{"path"}),
 	}
 }
 
@@ -221,6 +233,10 @@ func (r *Runner) Execute(ctx context.Context, name string, rawArgs string) (stri
 		return r.extractArchive(cfg, strArg(args, "archive_path"), strArg(args, "dest_dir")), nil
 	case "inspect_image":
 		return inspectImage(ctx, cfg, strArg(args, "path"), strArg(args, "question")), nil
+	case "android_init_project":
+		return r.androidInitProject(cfg, args), nil
+	case "android_build_apk":
+		return r.androidBuildAPK(ctx, cfg, args), nil
 	default:
 		return fmt.Sprintf("error: unknown tool %q", name), nil
 	}

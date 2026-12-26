@@ -111,9 +111,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if sanitized.TitaniumToken != "" {
 		sanitized.TitaniumToken = "••••••"
 	}
+	sdk := tools.DetectSDK(cfg)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"config": sanitized,
-		"probe":  probe,
+		"config":    sanitized,
+		"probe":     probe,
+		"phone_sdk": sdk,
 	})
 }
 
@@ -332,6 +334,7 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 			"workspace_dir":  cfg.WorkspaceDir,
 			"sessions_count": len(s.store.ListSessions()),
 			"memory_items":   len(s.store.ListKnowledge(0)),
+			"phone_sdk":      tools.DetectSDK(cfg),
 			"probe":          probe,
 		},
 	})

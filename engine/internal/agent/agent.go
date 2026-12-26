@@ -78,7 +78,7 @@ func BuildSystemPrompt(cfg config.Config, store *memory.Store, userQuery, summar
 	fmt.Fprintf(&sb, "3. Never fabricate file paths, symbols, or command outputs; report only observed results.\n")
 	fmt.Fprintf(&sb, "4. Never repeat an identical tool call that returned the same output—change parameters or conclude.\n")
 	fmt.Fprintf(&sb, "5. Save important discoveries/fixes via memory_save so future sessions avoid the same trap.\n")
-	fmt.Fprintf(&sb, "6. Built-in tools: download_file downloads URLs to phone disk (default /storage/emulated/0/Download/); extract_archive unpacks .zip/.tar.gz/.tgz/.tar on phone; pc_ssh runs PowerShell on Windows PC; inspect_image & attached images support Vision.\n")
+	fmt.Fprintf(&sb, "6. Built-in tools: download_file & extract_archive (.zip/.tar.gz/.tar) work offline on phone; android_init_project + android_build_apk build signed Java Android APKs directly on phone (AAPT+ECJ+D8+ApkSigner); pc_ssh runs PowerShell on PC (use for Gradle/Kotlin); inspect_image & attached images support Vision.\n")
 
 	if userQuery != "" && store != nil {
 		hits := store.SearchKnowledge(userQuery, 2)

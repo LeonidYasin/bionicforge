@@ -24,6 +24,7 @@
     modelSelect: document.getElementById('model-select'),
     subtitle: document.getElementById('status-subtitle'),
     pillPC: document.getElementById('pill-pc'),
+    pillSDK: document.getElementById('pill-sdk'),
     pillPhone: document.getElementById('pill-phone'),
     pillMCP: document.getElementById('pill-mcp'),
     pillWS: document.getElementById('pill-ws'),
@@ -283,7 +284,14 @@
         : 'PC: offline';
       els.pillPC.className = `pill ${probe.pc_online ? 'ok' : ''}`;
 
-      els.pillPhone.textContent = probe.phone_online ? 'Phone: EdgeBridge ON' : 'Phone: offline';
+      const sdk = st.phone_sdk || {};
+      if (els.pillSDK) {
+        els.pillSDK.textContent = sdk.Ready ? 'Phone SDK: Ready' : 'Phone SDK: CLI/Wait';
+        els.pillSDK.className = `pill ${sdk.Ready ? 'ok' : ''}`;
+        els.pillSDK.title = sdk.Detail || '';
+      }
+
+      els.pillPhone.textContent = probe.phone_online ? 'Phone LLM: ON' : 'Phone LLM: offline';
       els.pillPhone.className = `pill ${probe.phone_online ? 'ok' : ''}`;
 
       const mcps = [];

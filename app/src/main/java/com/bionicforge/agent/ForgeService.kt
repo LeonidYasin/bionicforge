@@ -60,12 +60,47 @@ class ForgeService : Service() {
         }
     }
 
+    private fun ensureEmbeddedSDK(dataDir: File): File {
+        val sdkDir = File(dataDir, "sdk").apply { mkdirs() }
+        val verFile = File(sdkDir, "sdk_version.txt")
+        val targetVer = try {
+            assets.open("sdk/sdk_version.txt").bufferedReader().use { it.readText().trim() }
+        } catch (_: Throwable) {
+            ""
+        }
+        val curVer = if (verFile.exists()) verFile.readText().trim() else ""
+        if (targetVer.isNotEmpty() && curVer == targetVer && File(sdkDir, "android.jar").exists()) {
+            return sdkDir
+        }
+        val items = assets.list("sdk") ?: emptyArray()
+        for (name in items) {
+            if (name == "sdk_version.txt") continue
+            val out = File(sdkDir, name)
+            if (out.exists() && !out.canWrite()) {
+                out.setWritable(true)
+            }
+            assets.open("sdk/$name").use { inp ->
+                out.outputStream().use { fout -> inp.copyTo(fout) }
+            }
+            if (name.endsWith(".jar") || name.endsWith(".dex")) {
+                out.setWritable(false, false)
+            }
+        }
+        if (targetVer.isNotEmpty()) {
+            if (verFile.exists() && !verFile.canWrite()) verFile.setWritable(true)
+            verFile.writeText(targetVer)
+        }
+        Log.i(TAG, "Extracted embedded Android SDK v$targetVer to ${sdkDir.absolutePath}")
+        return sdkDir
+    }
+
     private fun startEngineLoop() {
         Thread {
             while (!stopping.get()) {
                 try {
                     val exe = File(applicationInfo.nativeLibraryDir, "libbionicforge.so")
                     val dataDir = File(filesDir, "bionicforge").apply { mkdirs() }
+                    val sdkDir = ensureEmbeddedSDK(dataDir)
                     val defaultWs = "/storage/emulated/0/AntigravityWorkspace"
                     val ws = if (File(defaultWs).exists()) defaultWs else filesDir.absolutePath
 
@@ -81,6 +116,8 @@ class ForgeService : Service() {
                     val env = pb.environment()
                     env["HOME"] = filesDir.absolutePath
                     env["TMPDIR"] = cacheDir.absolutePath
+                    env["BIONICFORGE_NATIVE_DIR"] = applicationInfo.nativeLibraryDir
+                    env["BIONICFORGE_SDK_DIR"] = sdkDir.absolutePath
 
                     val p = pb.start()
                     process = p
