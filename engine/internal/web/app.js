@@ -35,6 +35,7 @@
     promptInput: document.getElementById('prompt-input'),
     imageInput: document.getElementById('image-input'),
     attStrip: document.getElementById('attachment-strip'),
+    btnScrollBottom: document.getElementById('btn-scroll-bottom'),
     turnStatus: document.getElementById('turn-status'),
     turnStatusText: document.getElementById('turn-status-text'),
     turnElapsed: document.getElementById('turn-elapsed'),
@@ -316,6 +317,14 @@
   }
 
   // --- Sessions ---
+  async function refreshSessionListOnly() {
+    try {
+      const data = await api('/api/sessions');
+      state.sessions = data.sessions || [];
+      renderSessionList();
+    } catch (_) {}
+  }
+
   async function refreshSessions() {
     try {
       const data = await api('/api/sessions');
@@ -556,9 +565,57 @@
     return det;
   }
 
-  function scrollBottom() {
-    els.chatMain.scrollTop = els.chatMain.scrollHeight;
+  let autoFollow = true;
+  let programmaticScroll = false;
+
+  function isNearBottom() {
+    const el = els.chatMain;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 64;
   }
+
+  function updateScrollFab() {
+    if (!els.btnScrollBottom) return;
+    els.btnScrollBottom.hidden = isNearBottom();
+  }
+
+  function scrollBottom() {
+    programmaticScroll = true;
+    els.chatMain.scrollTop = els.chatMain.scrollHeight;
+    updateScrollFab();
+    requestAnimationFrame(() => { programmaticScroll = false; });
+  }
+
+  function scrollFollow(card) {
+    if (!autoFollow) {
+      updateScrollFab();
+      return;
+    }
+    programmaticScroll = true;
+    const el = els.chatMain;
+    if (card && card.offsetHeight > el.clientHeight * 0.72) {
+      // Keep the beginning of long answers visible instead of pushing it off-screen
+      const desiredTop = Math.max(0, card.offsetTop - 8);
+      if (el.scrollTop > desiredTop) {
+        el.scrollTop = desiredTop;
+      }
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    updateScrollFab();
+    requestAnimationFrame(() => { programmaticScroll = false; });
+  }
+
+  els.chatMain?.addEventListener('scroll', () => {
+    if (!programmaticScroll) {
+      autoFollow = isNearBottom();
+    }
+    updateScrollFab();
+  }, { passive: true });
+
+  els.btnScrollBottom?.addEventListener('click', () => {
+    autoFollow = true;
+    scrollBottom();
+  });
 
   // --- Image Attachment (downscale camera photos cleanly for Vision) ---
   async function compressImageFile(file) {
@@ -688,6 +745,7 @@
     }
 
     state.streaming = true;
+    autoFollow = true;
     turnStartedAt = Date.now();
     setTurnStatus(true, 'Подключаюсь к модели…');
     els.btnSend.hidden = true;
@@ -766,7 +824,7 @@
               card.dataset.rawText = allContent;
               activeBody.innerHTML = renderRichText(stepContent);
               setTurnStatus(true, 'Печатает ответ…');
-              scrollBottom();
+              scrollFollow(card);
             } else if (ev.type === 'tool_start') {
               currentStep = ev.step || currentStep;
               if (stepContent) {
@@ -784,7 +842,7 @@
               const brief = activeToolDet.dataset.toolBrief || '';
               updateToolSummary(activeToolDet, '⏳', ev.tool, brief, 'running');
               setTurnStatus(true, `Шаг ${currentStep}: ${ev.tool}${brief ? ' · ' + brief : ''}…`);
-              scrollBottom();
+              scrollFollow(card);
             } else if (ev.type === 'tool_end') {
               if (activeToolDet) {
                 const outTxt = ev.output || '';
@@ -822,7 +880,8 @@
       els.btnSend.hidden = false;
       els.btnStop.hidden = true;
       state.abortCtrl = null;
-      await refreshSessions();
+      await refreshSessionListOnly();
+      updateScrollFab();
       pushUIState();
       window.BionicAndroid?.captureSnapshot?.('after_turn');
     }
@@ -1090,10 +1149,10 @@
     sendDiagLog('error', args.map((a) => String(a)).join(' '));
   };
 
-  // Lock document scroll position when virtual keyboard opens/closes
+  // Lock document scroll position when virtual keyboard opens/closes without yanking chat scroll
   window.visualViewport?.addEventListener('resize', () => {
     window.scrollTo(0, 0);
-    scrollBottom();
+    updateScrollFab();
   });
 
   // Boot

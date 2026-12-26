@@ -1,8 +1,11 @@
 package tools
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -126,6 +129,10 @@ func Definitions() []any {
 			"url":  map[string]any{"type": "string", "description": "HTTP/HTTPS download URL"},
 			"path": map[string]any{"type": "string", "description": "Target path on device (default /storage/emulated/0/Download/<filename>)"},
 		}, []string{"url"}),
+		fn("extract_archive", "Extract .zip, .tar.gz, .tgz, or .tar archive directly on the phone without external tools.", map[string]any{
+			"archive_path": map[string]any{"type": "string", "description": "Path to archive on device"},
+			"dest_dir":     map[string]any{"type": "string", "description": "Destination directory (default alongside archive)"},
+		}, []string{"archive_path"}),
 		fn("inspect_image", "Inspect an image file (PNG/JPEG/WebP) from disk using the active Vision model.", map[string]any{
 			"path":     map[string]any{"type": "string", "description": "Image file path on device"},
 			"question": map[string]any{"type": "string", "description": "Specific question about the image (optional)"},
@@ -210,6 +217,8 @@ func (r *Runner) Execute(ctx context.Context, name string, rawArgs string) (stri
 		return webFetch(ctx, strArg(args, "url")), nil
 	case "download_file":
 		return r.downloadFile(ctx, cfg, strArg(args, "url"), strArg(args, "path")), nil
+	case "extract_archive":
+		return r.extractArchive(cfg, strArg(args, "archive_path"), strArg(args, "dest_dir")), nil
 	case "inspect_image":
 		return inspectImage(ctx, cfg, strArg(args, "path"), strArg(args, "question")), nil
 	default:
@@ -671,6 +680,151 @@ func (r *Runner) downloadFile(ctx context.Context, cfg config.Config, rawURL, ra
 	}
 	return fmt.Sprintf("Downloaded %d bytes to %s (HTTP %d, content-type=%s, sha256=%s)",
 		n, dest, resp.StatusCode, resp.Header.Get("Content-Type"), hex.EncodeToString(hasher.Sum(nil))[:16])
+}
+
+func (r *Runner) extractArchive(cfg config.Config, rawArchive, rawDest string) string {
+	archPath := resolvePath(cfg.WorkspaceDir, rawArchive)
+	if archPath == "" {
+		return "error: archive_path is required"
+	}
+	lower := strings.ToLower(archPath)
+	destDir := strings.TrimSpace(rawDest)
+	if destDir == "" {
+		base := archPath
+		for _, ext := range []string{".tar.gz", ".tgz", ".tar", ".zip"} {
+			if strings.HasSuffix(lower, ext) {
+				base = archPath[:len(archPath)-len(ext)]
+				break
+			}
+		}
+		destDir = base
+	} else {
+		destDir = resolvePath(cfg.WorkspaceDir, destDir)
+	}
+	cleanDest := filepath.Clean(destDir)
+	if err := os.MkdirAll(cleanDest, 0o755); err != nil {
+		return fmt.Sprintf("error creating dest_dir %s: %v", cleanDest, err)
+	}
+
+	const maxFiles = 10000
+	const maxTotalBytes int64 = 512 * 1024 * 1024
+	var filesCount int
+	var totalBytes int64
+
+	safeTarget := func(rel string) (string, error) {
+		rel = strings.TrimLeft(filepath.Clean(rel), "/\\")
+		target := filepath.Join(cleanDest, rel)
+		if target != cleanDest && !strings.HasPrefix(target, cleanDest+string(os.PathSeparator)) {
+			return "", fmt.Errorf("unsafe archive path %q", rel)
+		}
+		return target, nil
+	}
+
+	if strings.HasSuffix(lower, ".zip") {
+		zr, err := zip.OpenReader(archPath)
+		if err != nil {
+			return fmt.Sprintf("error opening zip %s: %v", archPath, err)
+		}
+		defer zr.Close()
+		for _, f := range zr.File {
+			target, err := safeTarget(f.Name)
+			if err != nil {
+				return err.Error()
+			}
+			if f.FileInfo().IsDir() {
+				_ = os.MkdirAll(target, 0o755)
+				continue
+			}
+			filesCount++
+			if filesCount > maxFiles {
+				return fmt.Sprintf("error: archive exceeds %d files limit", maxFiles)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return fmt.Sprintf("mkdir error: %v", err)
+			}
+			rc, err := f.Open()
+			if err != nil {
+				return fmt.Sprintf("zip entry open error: %v", err)
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				rc.Close()
+				return fmt.Sprintf("write error %s: %v", target, err)
+			}
+			n, cpErr := io.Copy(out, io.LimitReader(rc, maxTotalBytes-totalBytes+1))
+			out.Close()
+			rc.Close()
+			if cpErr != nil {
+				return fmt.Sprintf("extract error: %v", cpErr)
+			}
+			totalBytes += n
+			if totalBytes > maxTotalBytes {
+				return "error: extracted payload exceeds 512 MB limit"
+			}
+		}
+		return fmt.Sprintf("Extracted %d files (%d bytes) from %s to %s", filesCount, totalBytes, archPath, cleanDest)
+	}
+
+	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") || strings.HasSuffix(lower, ".tar") {
+		f, err := os.Open(archPath)
+		if err != nil {
+			return fmt.Sprintf("error opening %s: %v", archPath, err)
+		}
+		defer f.Close()
+		var trReader io.Reader = f
+		if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+			gz, err := gzip.NewReader(f)
+			if err != nil {
+				return fmt.Sprintf("gzip error: %v", err)
+			}
+			defer gz.Close()
+			trReader = gz
+		}
+		tr := tar.NewReader(trReader)
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return fmt.Sprintf("tar error: %v", err)
+			}
+			target, err := safeTarget(hdr.Name)
+			if err != nil {
+				return err.Error()
+			}
+			if hdr.Typeflag == tar.TypeDir {
+				_ = os.MkdirAll(target, 0o755)
+				continue
+			}
+			if hdr.Typeflag != tar.TypeReg {
+				continue
+			}
+			filesCount++
+			if filesCount > maxFiles {
+				return fmt.Sprintf("error: archive exceeds %d files limit", maxFiles)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return fmt.Sprintf("mkdir error: %v", err)
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				return fmt.Sprintf("write error %s: %v", target, err)
+			}
+			n, cpErr := io.Copy(out, io.LimitReader(tr, maxTotalBytes-totalBytes+1))
+			out.Close()
+			if cpErr != nil {
+				return fmt.Sprintf("extract error: %v", cpErr)
+			}
+			totalBytes += n
+			if totalBytes > maxTotalBytes {
+				return "error: extracted payload exceeds 512 MB limit"
+			}
+		}
+		return fmt.Sprintf("Extracted %d files (%d bytes) from %s to %s", filesCount, totalBytes, archPath, cleanDest)
+	}
+
+	return fmt.Sprintf("error: unsupported archive format for %s (supported: .zip, .tar.gz, .tgz, .tar)", archPath)
 }
 
 func inspectImage(ctx context.Context, cfg config.Config, rawPath, question string) string {
