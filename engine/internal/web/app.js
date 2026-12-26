@@ -904,6 +904,10 @@
               setTurnStatus(true, 'Ожидает подтверждения команды…');
               setCardStep('Ожидает подтверждения команды…');
               openApprovalModal(ev.command);
+            } else if (ev.type === 'user_prompt') {
+              setTurnStatus(true, `${ev.title || 'Ожидается ответ'}…`);
+              setCardStep('Ожидает выбора пользователя в окне…');
+              openUserPromptModal(ev, card);
             } else if (ev.type === 'error') {
               const errBox = document.createElement('div');
               errBox.className = 'pill warn';
@@ -934,6 +938,8 @@
         sendDiagLog('error', `chat stream error: ${err.message}`);
       }
     } finally {
+      const upd = document.getElementById('dlg-user-prompt');
+      if (upd?.open) upd.close('replaced');
       state.streaming = false;
       turnStartedAt = 0;
       setTurnStatus(false);
@@ -959,6 +965,109 @@
       sendTurn(state.pendingUserText, state.pendingImages, true);
     };
     deny.onclick = () => dlg.close();
+    dlg.showModal();
+  }
+
+  function openUserPromptModal(ev, card) {
+    const dlg = document.getElementById('dlg-user-prompt');
+    if (!dlg) return;
+    if (dlg.open) dlg.close('replaced');
+
+    const titleEl = document.getElementById('user-prompt-title');
+    const qEl = document.getElementById('user-prompt-question');
+    const cmdEl = document.getElementById('user-prompt-cmd');
+    const tailEl = document.getElementById('user-prompt-tail');
+    const optsEl = document.getElementById('user-prompt-options');
+    const customRow = document.getElementById('user-prompt-custom-row');
+    const inputEl = document.getElementById('user-prompt-input');
+    const sendBtn = document.getElementById('btn-user-prompt-send');
+    const abortBtn = document.getElementById('btn-user-prompt-abort');
+    const closeBtn = document.getElementById('btn-user-prompt-close');
+
+    titleEl.textContent = ev.title || 'Запрос пользователю';
+    qEl.textContent = ev.question || 'Выберите действие:';
+    if (ev.command) {
+      cmdEl.textContent = ev.command;
+      cmdEl.hidden = false;
+    } else {
+      cmdEl.hidden = true;
+    }
+    if (ev.output_tail) {
+      tailEl.textContent = ev.output_tail;
+      tailEl.hidden = false;
+    } else {
+      tailEl.hidden = true;
+    }
+
+    let settled = false;
+    const submitReply = async (payload, labelText) => {
+      if (settled) return;
+      settled = true;
+      if (dlg.open) dlg.close(payload.abort ? 'abort' : 'answered');
+      if (card) {
+        const note = document.createElement('div');
+        note.className = `pill ${payload.abort ? 'warn' : 'ok'}`;
+        note.textContent = payload.abort
+          ? '⏹ Пользователь отменил интерактивный запрос.'
+          : `✓ Ответ пользователя: ${labelText}`;
+        card.appendChild(note);
+        scrollFollow(card);
+      }
+      setTurnStatus(true, payload.abort ? 'Прерывание команды…' : `Отправлен ответ: ${labelText}`);
+      try {
+        await api('/api/prompt/respond', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt_id: ev.prompt_id, ...payload })
+        });
+      } catch (err) {
+        sendDiagLog('error', `prompt respond error: ${err.message}`);
+      }
+    };
+
+    optsEl.innerHTML = '';
+    const options = Array.isArray(ev.options) && ev.options.length ? ev.options : ['Yes', 'No'];
+    for (const opt of options) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isPositive = /^(yes|да|enter)/i.test(opt.trim());
+      btn.className = `chip-btn${isPositive ? ' primary' : ''}`;
+      btn.textContent = opt;
+      btn.onclick = () => {
+        const yesAll = /ко всем|all/i.test(opt);
+        submitReply({ value: opt, yes_all: yesAll, abort: false }, opt);
+      };
+      optsEl.appendChild(btn);
+    }
+
+    if (ev.allow_custom !== false) {
+      customRow.hidden = false;
+      inputEl.value = '';
+      sendBtn.onclick = () => {
+        const val = inputEl.value;
+        submitReply({ value: val, yes_all: false, abort: false }, val || '<Enter>');
+      };
+      inputEl.onkeydown = (ke) => {
+        if (ke.key === 'Enter') {
+          ke.preventDefault();
+          sendBtn.click();
+        }
+      };
+    } else {
+      customRow.hidden = true;
+    }
+
+    abortBtn.onclick = () => submitReply({ value: '', abort: true }, 'Отмена');
+    closeBtn.onclick = () => dlg.requestClose ? dlg.requestClose() : dlg.close('');
+
+    dlg.onclose = () => {
+      const rv = dlg.returnValue;
+      dlg.returnValue = '';
+      if (!settled && rv !== 'replaced') {
+        submitReply({ value: '', abort: true }, 'Закрыто');
+      }
+    };
+
     dlg.showModal();
   }
 

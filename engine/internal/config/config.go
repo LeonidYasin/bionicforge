@@ -14,8 +14,8 @@ import (
 
 const (
 	AppName     = "BionicForge"
-	AppVersion  = "1.1.0"
-	VersionCode = 9
+	AppVersion  = "1.1.1"
+	VersionCode = 10
 	PackageID   = "com.bionicforge.agent"
 )
 

@@ -59,6 +59,7 @@ type Runner struct {
 	Cfg      func() config.Config
 	Store    *memory.Store
 	Approved map[string]bool
+	PromptFn PromptHandler
 }
 
 func Definitions() []any {
@@ -149,6 +150,12 @@ func Definitions() []any {
 			"output_apk": map[string]any{"type": "string", "description": "Output APK path (default /storage/emulated/0/Download/<slug>-v1.0.0-debug.apk)"},
 			"min_sdk":    map[string]any{"type": "integer", "description": "Minimum SDK for d8 (default 26)"},
 		}, []string{"path"}),
+		fn("ask_user", "Ask the user directly in the BionicForge app UI with clickable buttons (e.g. Yes/No, accept licenses, choose option) or custom text, and wait for their reply.", map[string]any{
+			"title":        map[string]any{"type": "string", "description": "Short dialog heading"},
+			"question":     map[string]any{"type": "string", "description": "Clear question or confirmation text for the user"},
+			"options":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Clickable answer buttons (default [\"Yes\", \"No\"])"},
+			"allow_custom": map[string]any{"type": "boolean", "description": "Allow typing a custom answer (default true)"},
+		}, []string{"question"}),
 	}
 }
 
@@ -237,6 +244,8 @@ func (r *Runner) Execute(ctx context.Context, name string, rawArgs string) (stri
 		return r.androidInitProject(cfg, args), nil
 	case "android_build_apk":
 		return r.androidBuildAPK(ctx, cfg, args), nil
+	case "ask_user":
+		return r.askUser(ctx, args), nil
 	default:
 		return fmt.Sprintf("error: unknown tool %q", name), nil
 	}
@@ -430,7 +439,7 @@ func (r *Runner) runShell(ctx context.Context, cfg config.Config, command, cwd s
 		timeoutSec = 180
 	}
 	workDir := resolvePath(cfg.WorkspaceDir, cwd)
-	cctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	sh := "/system/bin/sh"
@@ -445,8 +454,38 @@ func (r *Runner) runShell(ctx context.Context, cfg config.Config, command, cwd s
 		env = append(env, "PATH="+cfg.ExtraPath+":"+curPath)
 		cmd.Env = env
 	}
-	out, err := cmd.CombinedOutput()
-	res := capBytes(string(out), MaxShellOut)
+	stdin, err1 := cmd.StdinPipe()
+	stdout, err2 := cmd.StdoutPipe()
+	stderr, err3 := cmd.StderrPipe()
+	if err1 != nil || err2 != nil || err3 != nil {
+		out, err := cmd.CombinedOutput()
+		res := capBytes(string(out), MaxShellOut)
+		if err != nil {
+			return fmt.Sprintf("exit=%v\n%s", err, res), nil
+		}
+		if strings.TrimSpace(res) == "" {
+			return "(exit 0, no output)", nil
+		}
+		return res, nil
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Sprintf("exit=%v", err), nil
+	}
+	outStr, err := runInteractivePipes(
+		ctx,
+		command,
+		time.Duration(timeoutSec)*time.Second,
+		r.PromptFn,
+		stdin,
+		stdout,
+		stderr,
+		cmd.Wait,
+		func() {
+			_ = stdin.Close()
+			cancel()
+		},
+	)
+	res := capBytes(outStr, MaxShellOut)
 	if err != nil {
 		return fmt.Sprintf("exit=%v\n%s", err, res), nil
 	}
@@ -502,30 +541,62 @@ func (r *Runner) pcSSH(ctx context.Context, cfg config.Config, command string, t
 	}
 	defer sess.Close()
 
-	type resMsg struct {
-		out []byte
-		err error
-	}
-	ch := make(chan resMsg, 1)
-	go func() {
-		o, e := sess.CombinedOutput(command)
-		ch <- resMsg{o, e}
-	}()
-	select {
-	case <-ctx.Done():
-		return "SSH command cancelled"
-	case <-time.After(time.Duration(timeoutSec) * time.Second):
-		return fmt.Sprintf("SSH command timed out after %ds", timeoutSec)
-	case res := <-ch:
-		txt := capBytes(string(res.out), MaxShellOut)
-		if res.err != nil {
-			return fmt.Sprintf("exit=%v\n%s", res.err, txt)
+	stdin, err1 := sess.StdinPipe()
+	stdout, err2 := sess.StdoutPipe()
+	stderr, err3 := sess.StderrPipe()
+	if err1 != nil || err2 != nil || err3 != nil {
+		type resMsg struct {
+			out []byte
+			err error
 		}
-		if strings.TrimSpace(txt) == "" {
-			return "(SSH exit 0, no output)"
+		ch := make(chan resMsg, 1)
+		go func() {
+			o, e := sess.CombinedOutput(command)
+			ch <- resMsg{o, e}
+		}()
+		select {
+		case <-ctx.Done():
+			return "SSH command cancelled"
+		case <-time.After(time.Duration(timeoutSec) * time.Second):
+			return fmt.Sprintf("SSH command timed out after %ds", timeoutSec)
+		case res := <-ch:
+			txt := capBytes(string(res.out), MaxShellOut)
+			if res.err != nil {
+				return fmt.Sprintf("exit=%v\n%s", res.err, txt)
+			}
+			if strings.TrimSpace(txt) == "" {
+				return "(SSH exit 0, no output)"
+			}
+			return txt
 		}
-		return txt
 	}
+
+	if err := sess.Start(command); err != nil {
+		return fmt.Sprintf("SSH start error: %v", err)
+	}
+	rawOut, runErr := runInteractivePipes(
+		ctx,
+		command,
+		time.Duration(timeoutSec)*time.Second,
+		r.PromptFn,
+		stdin,
+		stdout,
+		stderr,
+		sess.Wait,
+		func() {
+			_ = stdin.Close()
+			_ = sess.Signal(ssh.SIGINT)
+			_ = sess.Close()
+		},
+	)
+	txt := capBytes(rawOut, MaxShellOut)
+	if runErr != nil {
+		return fmt.Sprintf("exit=%v\n%s", runErr, txt)
+	}
+	if strings.TrimSpace(txt) == "" {
+		return "(SSH exit 0, no output)"
+	}
+	return txt
 }
 
 func (r *Runner) browserMCP(ctx context.Context, cfg config.Config, server, toolName string, arguments any) string {

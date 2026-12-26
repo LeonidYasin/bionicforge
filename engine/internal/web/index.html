@@ -277,6 +277,27 @@
     </div>
   </dialog>
 
+  <!-- Interactive Agent / Console Prompt Dialog -->
+  <dialog id="dlg-user-prompt" class="modal-dialog compact-modal" aria-labelledby="user-prompt-title">
+    <div class="modal-head">
+      <h1 id="user-prompt-title" class="modal-h1">Запрос пользователю</h1>
+      <button type="button" id="btn-user-prompt-close" class="close-btn" aria-label="Закрыть">✕</button>
+    </div>
+    <div class="modal-body">
+      <p id="user-prompt-question"></p>
+      <code id="user-prompt-cmd" class="prompt-cmd" hidden></code>
+      <pre id="user-prompt-tail" class="doc-pre prompt-console" role="region" aria-label="Вывод консоли" tabindex="0" hidden></pre>
+      <div id="user-prompt-options" class="prompt-options"></div>
+      <div id="user-prompt-custom-row" class="prompt-custom-row" hidden>
+        <input type="text" id="user-prompt-input" placeholder="Или введите ответ вручную…">
+        <button type="button" id="btn-user-prompt-send" class="chip-btn">Отправить</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" id="btn-user-prompt-abort" class="chip-btn" autofocus>Отмена / Прервать</button>
+    </div>
+  </dialog>
+
   <script src="/app.js"></script>
 </body>
 </html>

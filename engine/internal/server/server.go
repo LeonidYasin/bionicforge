@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"bionicforge/internal/agent"
 	"bionicforge/internal/config"
@@ -27,6 +28,7 @@ type Server struct {
 	cfg          config.Config
 	store        *memory.Store
 	hub          *diag.Hub
+	prompts      *tools.PromptBroker
 	buildVariant string
 	mux          *http.ServeMux
 }
@@ -41,6 +43,7 @@ func New(cfg config.Config, store *memory.Store, buildVariant string) *Server {
 		cfg:          cfg,
 		store:        store,
 		hub:          hub,
+		prompts:      tools.NewPromptBroker(),
 		buildVariant: buildVariant,
 		mux:          http.NewServeMux(),
 	}
@@ -75,6 +78,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/about", s.handleAbout)
 	s.mux.HandleFunc("GET /api/docs", s.handleDocs)
 	s.mux.HandleFunc("POST /api/chat/stream", s.handleChatStream)
+	s.mux.HandleFunc("POST /api/prompt/respond", s.handlePromptRespond)
 	s.mux.HandleFunc("GET /api/diag/logs", s.handleDiagLogs)
 	s.mux.HandleFunc("POST /api/diag/log", s.handleDiagLogPost)
 	s.mux.HandleFunc("POST /api/diag/ui-state", s.handleDiagUIState)
@@ -409,6 +413,8 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			s.hub.Log("agent", "warn", ev.Text, nil)
 		case "approval_required":
 			s.hub.Log("agent", "warn", "approval required: "+ev.Command, nil)
+		case "user_prompt":
+			s.hub.Log("agent", "info", fmt.Sprintf("user_prompt %s (%s): %s", ev.PromptID, ev.PromptMode, ev.Question), nil)
 		case "error":
 			s.hub.Log("agent", "error", ev.Text, nil)
 		case "done":
@@ -428,9 +434,49 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	if err := agent.RunTurn(ctx, cfg, s.store, &sess, req.Message, req.Images, req.Model, req.ApprovedCommands, sendEvent); err != nil {
+	promptFn := func(pCtx context.Context, preq tools.PromptRequest) (tools.PromptReply, error) {
+		return s.prompts.Wait(pCtx, preq, func(pr tools.PromptRequest) {
+			sendEvent(agent.Event{
+				Type:        "user_prompt",
+				PromptID:    pr.ID,
+				PromptMode:  pr.Mode,
+				Title:       pr.Title,
+				Question:    pr.Question,
+				OutputTail:  pr.OutputTail,
+				Command:     pr.Command,
+				Options:     pr.Options,
+				AllowCustom: pr.AllowCustom,
+			})
+		}, 5*time.Minute)
+	}
+
+	if err := agent.RunTurnWithPrompt(ctx, cfg, s.store, &sess, req.Message, req.Images, req.Model, req.ApprovedCommands, promptFn, sendEvent); err != nil {
 		sendEvent(agent.Event{Type: "error", Text: err.Error()})
 	}
+}
+
+func (s *Server) handlePromptRespond(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PromptID string `json:"prompt_id"`
+		Value    string `json:"value"`
+		YesAll   bool   `json:"yes_all"`
+		Abort    bool   `json:"abort"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ok := s.prompts.Respond(strings.TrimSpace(body.PromptID), tools.PromptReply{
+		Value:  body.Value,
+		YesAll: body.YesAll,
+		Abort:  body.Abort,
+	})
+	s.hub.Log("agent", "info", fmt.Sprintf("prompt respond id=%s ok=%v abort=%v yes_all=%v value=%q", body.PromptID, ok, body.Abort, body.YesAll, body.Value), nil)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "prompt expired or not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleDiagLogs(w http.ResponseWriter, r *http.Request) {

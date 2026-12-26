@@ -13,7 +13,7 @@
 - **Прямой SSH на ПК и управление браузерами (MCP)**:
   - Встроенный нативный Go Ed25519 SSH-клиент (`pc_ssh`) со встроенной генерацией и экспортом публичного ключа.
   - Прямой JSON-RPC клиент (`browser_mcp`) для **TubePilot TV (`127.0.0.1:8778/mcp`)** и **Titanium Browser (`127.0.0.1:8775/mcp`)**.
-- **Обязательное системное меню**: встроенные разделы **О программе**, **README** и **Справка**, а также подтверждение потенциально опасных shell-команд через нативный `<dialog>`.
+- **Обязательное системное меню и интерактивные запросы**: встроенные разделы **О программе**, **README** и **Справка**, инструмент `ask_user` + живой перехват `StdinPipe` в `pc_ssh`/`run_shell` с кнопками `Yes` / `Yes ко всем` / `No` и подтверждением опасных команд через нативные `<dialog>`.
 
 ## Структура проекта
 
@@ -39,4 +39,4 @@ bash ./gradlew testDebugUnitTest assembleDebug \
   -Pandroid.aapt2FromMavenOverride="$PREFIX/bin/aapt2"
 ```
 
-Готовый APK: `app/build/outputs/apk/debug/bionicforge-v1.1.0-debug.apk`.
+Готовый APK: `app/build/outputs/apk/debug/bionicforge-v1.1.1-debug.apk`.

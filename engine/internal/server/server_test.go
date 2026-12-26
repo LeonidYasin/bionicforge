@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"bionicforge/internal/config"
@@ -147,5 +149,89 @@ func TestChatStreamWithMockLLM(t *testing.T) {
 	resp.Body.Close()
 	if !strings.Contains(buf.String(), "Ready on ARM64.") || !strings.Contains(buf.String(), `"type":"done"`) {
 		t.Fatalf("unexpected SSE payload: %s", buf.String())
+	}
+}
+
+func TestChatStreamInteractivePromptAndRespond(t *testing.T) {
+	var step atomic.Int32
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","active_model":"mock-coder","data":[{"id":"mock-coder","context_length":32768}]}`))
+		case "/v1/chat/completions":
+			n := step.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if n == 1 {
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"ask_user\",\"arguments\":\"{\\\"question\\\":\\\"Accept licenses?\\\",\\\"options\\\":[\\\"Yes (y)\\\",\\\"No (n)\\\"]}\"}}]},\"finish_reason\":null}]}\n\n"))
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+				return
+			}
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Accepted by user.\"},\"finish_reason\":null}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer llm.Close()
+
+	dir := t.TempDir()
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.PCBaseURL = llm.URL + "/v1"
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+
+	srv := New(cfg, store, "test-debug")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	reqBody, _ := json.Marshal(map[string]any{"message": "install sdk"})
+	resp, err := http.Post(ts.URL+"/api/chat/stream", "application/json", bytes.NewReader(reqBody))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("stream failed: err=%v resp=%v", err, resp)
+	}
+	defer resp.Body.Close()
+
+	scanner := bufio.NewScanner(resp.Body)
+	var sawPrompt, sawDone, sawAccepted bool
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var ev struct {
+			Type     string   `json:"type"`
+			PromptID string   `json:"prompt_id"`
+			Options  []string `json:"options"`
+			Text     string   `json:"text"`
+			Output   string   `json:"output"`
+		}
+		if json.Unmarshal([]byte(line[6:]), &ev) != nil {
+			continue
+		}
+		if ev.Type == "user_prompt" {
+			sawPrompt = true
+			rb, _ := json.Marshal(map[string]any{"prompt_id": ev.PromptID, "value": "Yes (y)"})
+			rResp, rErr := http.Post(ts.URL+"/api/prompt/respond", "application/json", bytes.NewReader(rb))
+			if rErr != nil || rResp.StatusCode != 200 {
+				t.Fatalf("prompt respond failed: err=%v resp=%v", rErr, rResp)
+			}
+			rResp.Body.Close()
+		}
+		if ev.Type == "tool_end" && strings.Contains(ev.Output, "User answered: Yes (y)") {
+			sawAccepted = true
+		}
+		if ev.Type == "done" {
+			sawDone = true
+		}
+	}
+	if !sawPrompt || !sawAccepted || !sawDone {
+		t.Fatalf("expected full prompt flow, got sawPrompt=%v sawAccepted=%v sawDone=%v", sawPrompt, sawAccepted, sawDone)
 	}
 }

@@ -628,8 +628,48 @@
     padding: 12px 14px;
     border-block-end: 1px solid var(--border);
   }
-  .modal-head h2 {
+  .modal-head h2, .modal-head h1.modal-h1 {
     font-size: 1rem;
+  }
+  .prompt-cmd {
+    display: block;
+    font-size: 0.78rem;
+    color: var(--fg-muted);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    word-break: break-all;
+  }
+  .prompt-console {
+    max-block-size: 190px;
+    overflow-y: auto;
+    font-size: 0.76rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .prompt-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .prompt-options .chip-btn {
+    padding: 8px 12px;
+    font-size: 0.86rem;
+  }
+  .prompt-custom-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .prompt-custom-row input {
+    flex: 1;
+    min-inline-size: 0;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
   }
   .close-btn {
     inline-size: 30px;
