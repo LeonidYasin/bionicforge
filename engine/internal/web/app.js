@@ -376,15 +376,56 @@
     els.chatMain.scrollTop = els.chatMain.scrollHeight;
   }
 
-  // --- Image Attachment ---
+  // --- Image Attachment (downscale camera photos cleanly for Vision) ---
+  async function compressImageFile(file) {
+    const rawUrl = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error || new Error('FileReader error'));
+      r.readAsDataURL(file);
+    });
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1280;
+        let { width, height } = img;
+        if (width <= maxDim && height <= maxDim && rawUrl.length < 700000) {
+          resolve(rawUrl);
+          return;
+        }
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.max(1, Math.round((height * maxDim) / width));
+            width = maxDim;
+          } else {
+            width = Math.max(1, Math.round((width * maxDim) / height));
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    });
+  }
+
   els.imageInput?.addEventListener('change', async () => {
     for (const file of els.imageInput.files || []) {
-      const dataUrl = await new Promise((resolve) => {
-        const r = new FileReader();
-        r.onload = () => resolve(r.result);
-        r.readAsDataURL(file);
-      });
-      state.images.push(dataUrl);
+      try {
+        const dataUrl = await compressImageFile(file);
+        state.images.push(dataUrl);
+      } catch (err) {
+        els.subtitle.textContent = `Ошибка чтения фото: ${err.message}`;
+      }
     }
     els.imageInput.value = '';
     renderAttachments();

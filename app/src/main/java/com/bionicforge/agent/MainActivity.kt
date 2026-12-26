@@ -40,7 +40,16 @@ class MainActivity : AppCompatActivity() {
         val cb = fileUploadCallback
         fileUploadCallback = null
         if (cb == null) return@registerForActivityResult
-        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        val data = result.data
+        var uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+        if ((uris == null || uris.isEmpty()) && result.resultCode == RESULT_OK && data != null) {
+            val clip = data.clipData
+            if (clip != null && clip.itemCount > 0) {
+                uris = Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
+            } else if (data.data != null) {
+                uris = arrayOf(data.data!!)
+            }
+        }
         cb.onReceiveValue(uris)
     }
 

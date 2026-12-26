@@ -78,6 +78,7 @@ func BuildSystemPrompt(cfg config.Config, store *memory.Store, userQuery, summar
 	fmt.Fprintf(&sb, "3. Never fabricate file paths, symbols, or command outputs; report only observed results.\n")
 	fmt.Fprintf(&sb, "4. Never repeat an identical tool call that returned the same output—change parameters or conclude.\n")
 	fmt.Fprintf(&sb, "5. Save important discoveries/fixes via memory_save so future sessions avoid the same trap.\n")
+	fmt.Fprintf(&sb, "6. Vision: Attached images in user messages are directly visible to you; for image files on disk call inspect_image.\n")
 
 	if userQuery != "" && store != nil {
 		hits := store.SearchKnowledge(userQuery, 2)

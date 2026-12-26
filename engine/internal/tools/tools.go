@@ -4,8 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
 	"net/http"
@@ -18,6 +22,7 @@ import (
 
 	"bionicforge/internal/config"
 	"bionicforge/internal/memory"
+	"bionicforge/internal/router"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -113,6 +118,10 @@ func Definitions() []any {
 		fn("web_fetch", "Fetch an HTTP/HTTPS page or API response as clean text (max 10 KB).", map[string]any{
 			"url": map[string]any{"type": "string"},
 		}, []string{"url"}),
+		fn("inspect_image", "Inspect an image file (PNG/JPEG/WebP) from disk using the active Vision model.", map[string]any{
+			"path":     map[string]any{"type": "string", "description": "Image file path on device"},
+			"question": map[string]any{"type": "string", "description": "Specific question about the image (optional)"},
+		}, []string{"path"}),
 	}
 }
 
@@ -191,6 +200,8 @@ func (r *Runner) Execute(ctx context.Context, name string, rawArgs string) (stri
 		return fmt.Sprintf("Saved memory %s (%s)", it.ID, it.Title), nil
 	case "web_fetch":
 		return webFetch(ctx, strArg(args, "url")), nil
+	case "inspect_image":
+		return inspectImage(ctx, cfg, strArg(args, "path"), strArg(args, "question")), nil
 	default:
 		return fmt.Sprintf("error: unknown tool %q", name), nil
 	}
@@ -572,6 +583,94 @@ func webFetch(ctx context.Context, url string) string {
 		txt = nlRe.ReplaceAllString(txt, "\n\n")
 	}
 	return fmt.Sprintf("HTTP %d\n%s", resp.StatusCode, capBytes(strings.TrimSpace(txt), MaxWebBytes))
+}
+
+func inspectImage(ctx context.Context, cfg config.Config, rawPath, question string) string {
+	p := resolvePath(cfg.WorkspaceDir, rawPath)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return fmt.Sprintf("error reading image %s: %v", p, err)
+	}
+	if len(raw) > 12*1024*1024 {
+		return fmt.Sprintf("error: image %s exceeds 12 MB limit (%d bytes)", p, len(raw))
+	}
+	dataURL := encodeVisionDataURL(raw, p)
+	rep := router.ProbeAll(cfg, ResolveTitaniumToken(cfg))
+	target, err := router.ResolveTarget(cfg, rep, "auto", true)
+	if err != nil {
+		return fmt.Sprintf("error resolving Vision backend: %v", err)
+	}
+	if !target.Vision {
+		return fmt.Sprintf("error: resolved model %s (%s) does not support image input", target.ModelID, target.Backend)
+	}
+	q := strings.TrimSpace(question)
+	if q == "" {
+		q = "Describe everything clearly shown in this image, including any visible UI elements, errors, and text."
+	}
+	visCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	res, err := router.StreamChat(visCtx, target, router.ChatRequest{
+		Model: target.ModelID,
+		Messages: []memory.Message{{
+			Role: "user",
+			Content: []any{
+				map[string]any{"type": "text", "text": q},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL}},
+			},
+		}},
+		MaxTokens: 1024,
+		Stream:    false,
+	}, nil)
+	if err != nil {
+		return fmt.Sprintf("vision error (%s): %v", target.ModelID, err)
+	}
+	ans := strings.TrimSpace(res.Content)
+	if ans == "" {
+		ans = strings.TrimSpace(res.ReasoningContent)
+	}
+	return fmt.Sprintf("[Vision %s/%s]\n%s", target.Backend, target.ModelID, ans)
+}
+
+func encodeVisionDataURL(raw []byte, path string) string {
+	// Downscale large JPEG/PNG images to max 1024px so local LLMs stay fast and within payload limits.
+	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		const maxDim = 1024
+		if w > maxDim || h > maxDim || len(raw) > 800*1024 {
+			nw, nh := w, h
+			if w > maxDim || h > maxDim {
+				if w >= h {
+					nh = max(1, h*maxDim/w)
+					nw = maxDim
+				} else {
+					nw = max(1, w*maxDim/h)
+					nh = maxDim
+				}
+			}
+			dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+			for y := 0; y < nh; y++ {
+				sy := b.Min.Y + y*h/nh
+				for x := 0; x < nw; x++ {
+					sx := b.Min.X + x*w/nw
+					dst.Set(x, y, img.At(sx, sy))
+				}
+			}
+			var out bytes.Buffer
+			if jpeg.Encode(&out, dst, &jpeg.Options{Quality: 85}) == nil {
+				return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(out.Bytes())
+			}
+		}
+	}
+	mime := "image/jpeg"
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".png":
+		mime = "image/png"
+	case ".webp":
+		mime = "image/webp"
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
 }
 
 func capBytes(s string, max int) string {

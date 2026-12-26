@@ -111,3 +111,22 @@ func TestAutoCompactionTriggersAtThreshold(t *testing.T) {
 func routerTargetForTest() router.Target {
 	return router.Target{ModelID: "test", ContextWindow: 8192}
 }
+
+func TestResolveTargetUpgradesToVisionWhenImagesPresent(t *testing.T) {
+	cfg := config.Default(t.TempDir())
+	rep := router.ProbeReport{
+		PCOnline:      true,
+		PCActiveModel: "inkling-2-mini-iq3_s",
+		Models: []router.ModelInfo{
+			{FullID: "pc/Qwen3-14B", ModelID: "Qwen3-14B", Backend: "pc", ContextWindow: 65536, Vision: false, Online: true},
+			{FullID: "pc/inkling-2-mini-iq3_s", ModelID: "inkling-2-mini-iq3_s", Backend: "pc", ContextWindow: 131072, Vision: true, Online: true, Active: true},
+		},
+	}
+	tgt, err := router.ResolveTarget(cfg, rep, "pc/Qwen3-14B", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tgt.Vision || tgt.ModelID != "inkling-2-mini-iq3_s" {
+		t.Fatalf("expected auto-upgrade to active PC Vision model, got %+v", tgt)
+	}
+}

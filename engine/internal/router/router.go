@@ -317,14 +317,30 @@ func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImag
 
 	if req != "auto" {
 		if m, ok := findModel(req); ok {
-			return toTarget(m), nil
+			t := toTarget(m)
+			if !hasImages || t.Vision {
+				return t, nil
+			}
+			// Auto-upgrade to a Vision-capable model when images are attached
+			for _, cand := range rep.Models {
+				if cand.Backend == m.Backend && cand.Vision && cand.Active {
+					return toTarget(cand), nil
+				}
+			}
+			for _, cand := range rep.Models {
+				if cand.Vision && (cand.Backend == m.Backend || cand.Backend == "pc") {
+					return toTarget(cand), nil
+				}
+			}
+			return t, nil
 		}
 		// Allow explicit prefix even if probe was skipped/stale
 		if strings.HasPrefix(req, "pc/") && cfg.PCBaseURL != "" {
 			return Target{Backend: "pc", BaseURL: strings.TrimRight(cfg.PCBaseURL, "/"), APIKey: cfg.PCKey, ModelID: strings.TrimPrefix(req, "pc/"), ContextWindow: 65536, MaxOutput: 4096, Vision: true}, nil
 		}
 		if strings.HasPrefix(req, "phone/") && cfg.PhoneBaseURL != "" {
-			return Target{Backend: "phone", BaseURL: strings.TrimRight(cfg.PhoneBaseURL, "/"), APIKey: cfg.PhoneKey, ModelID: strings.TrimPrefix(req, "phone/"), ContextWindow: 8192, MaxOutput: 2048}, nil
+			mid := strings.TrimPrefix(req, "phone/")
+			return Target{Backend: "phone", BaseURL: strings.TrimRight(cfg.PhoneBaseURL, "/"), APIKey: cfg.PhoneKey, ModelID: mid, ContextWindow: 8192, MaxOutput: 2048, Vision: strings.Contains(strings.ToLower(mid), "gemma-4")}, nil
 		}
 		if strings.HasPrefix(req, "cloud/") && cfg.CloudBaseURL != "" {
 			return Target{Backend: "cloud", BaseURL: strings.TrimRight(cfg.CloudBaseURL, "/"), APIKey: cfg.CloudKey, ModelID: strings.TrimPrefix(req, "cloud/"), ContextWindow: 131072, MaxOutput: 8192, Vision: true}, nil
@@ -334,8 +350,22 @@ func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImag
 	// Auto selection respecting RouteMode + image modality
 	if cfg.RouteMode != "phone" && cfg.RouteMode != "cloud" && rep.PCOnline {
 		if hasImages {
-			if m, ok := findModel("pc/Qwen3.5-9B"); ok {
+			// Prefer already active PC Vision model to avoid cold model swap
+			for _, m := range rep.Models {
+				if m.Backend == "pc" && m.Active && m.Vision {
+					return toTarget(m), nil
+				}
+			}
+			if m, ok := findModel("pc/inkling-2-mini-iq3_s"); ok && m.Vision {
 				return toTarget(m), nil
+			}
+			if m, ok := findModel("pc/Qwen3.5-9B"); ok && m.Vision {
+				return toTarget(m), nil
+			}
+			for _, m := range rep.Models {
+				if m.Backend == "pc" && m.Vision {
+					return toTarget(m), nil
+				}
 			}
 		}
 		if m, ok := findModel("pc/inkling-2-mini-iq3_s"); ok {
