@@ -75,10 +75,12 @@
     if (!dlg) return;
     if (id === 'dlg-settings') loadSettingsIntoForm();
     if (id === 'dlg-memory') refreshKnowledge();
+    if (id === 'dlg-diag') loadDiag();
     if (id === 'dlg-about') loadAbout();
     if (id === 'dlg-readme') loadDocs('readme');
     if (id === 'dlg-help') loadDocs('help');
     if (!dlg.open) dlg.showModal();
+    pushUIState();
   }
 
   // --- Slide-out Drawer with scroll-snap + fallback ---
@@ -418,17 +420,28 @@
     });
   }
 
+  document.getElementById('btn-attach')?.addEventListener('click', () => {
+    sendDiagLog('info', 'attach button clicked');
+    els.imageInput?.click();
+  });
+
   els.imageInput?.addEventListener('change', async () => {
-    for (const file of els.imageInput.files || []) {
+    const files = [...(els.imageInput.files || [])];
+    sendDiagLog('info', `image input changed: ${files.length} file(s)`);
+    for (const file of files) {
       try {
         const dataUrl = await compressImageFile(file);
         state.images.push(dataUrl);
+        sendDiagLog('info', `attached image ${file.name} (${dataUrl.length} chars)`);
       } catch (err) {
         els.subtitle.textContent = `Ошибка чтения фото: ${err.message}`;
+        sendDiagLog('error', `image read error: ${err.message}`);
       }
     }
     els.imageInput.value = '';
     renderAttachments();
+    pushUIState();
+    window.BionicAndroid?.captureSnapshot?.('attach_image');
   });
 
   function renderAttachments() {
@@ -557,13 +570,16 @@
     } catch (err) {
       if (err.name !== 'AbortError') {
         bodyEl.textContent = `Ошибка: ${err.message}`;
+        sendDiagLog('error', `chat stream error: ${err.message}`);
       }
     } finally {
       state.streaming = false;
       els.btnSend.hidden = false;
       els.btnStop.hidden = true;
       state.abortCtrl = null;
-      refreshSessions();
+      await refreshSessions();
+      pushUIState();
+      window.BionicAndroid?.captureSnapshot?.('after_turn');
     }
   }
 
@@ -738,8 +754,82 @@
     }
   }
 
+  // --- Built-in Diagnostics & Telemetry ---
+  let lastClientError = '';
+  function sendDiagLog(level, message) {
+    if (level === 'error') lastClientError = String(message);
+    fetch('/api/diag/log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'webview', level, message: String(message) })
+    }).catch(() => {});
+  }
+
+  function pushUIState() {
+    const openDialogs = [...document.querySelectorAll('dialog[open]')].map((d) => d.id);
+    const pills = [els.pillPC?.textContent, els.pillPhone?.textContent, els.pillMCP?.textContent, els.pillWS?.textContent].filter(Boolean);
+    const visibleTail = [...document.querySelectorAll('#messages .msg')].slice(-4).map((el) => {
+      const role = el.querySelector('.msg-role span')?.textContent || '';
+      const txt = (el.querySelector('.msg-body')?.textContent || '').trim().slice(0, 140);
+      return `${role}: ${txt}`;
+    });
+    fetch('/api/diag/ui-state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ui_state: {
+          title: document.title,
+          session_id: state.sessionId,
+          model: els.modelSelect?.value || '',
+          streaming: state.streaming,
+          open_dialogs: openDialogs,
+          viewport: `${window.innerWidth}x${window.innerHeight}`,
+          attached_count: state.images.length,
+          pills,
+          last_error: lastClientError,
+          visible_tail: visibleTail
+        }
+      })
+    }).catch(() => {});
+  }
+
+  async function loadDiag() {
+    const snap = await api('/api/diag/snapshot');
+    const sc = snap.screen || {};
+    const ui = snap.ui_state || {};
+    document.getElementById('diag-meta').innerHTML = `
+      <p><strong>Версия:</strong> ${escapeHTML(snap.app)} v${escapeHTML(snap.version)} (${escapeHTML(snap.build_variant)})</p>
+      <p><strong>Экран / PixelCopy:</strong> ${sc.has_screenshot ? `готов (${sc.bytes} Б, trigger: ${escapeHTML(sc.trigger || '—')})` : 'пока нет снимка'}</p>
+      <p><strong>UI Viewport:</strong> ${escapeHTML(ui.viewport || '—')} | <strong>Вложений:</strong> ${ui.attached_count || 0}</p>
+      <p style="font-size:0.78rem;color:var(--fg-muted)">API для ассистента: <code>127.0.0.1:8790/api/diag/snapshot</code> и <code>/api/diag/screen.png</code></p>
+    `;
+    const lines = (snap.recent_logs || []).map((e) => `${e.time} [${e.source}/${e.level}] ${e.message}`);
+    document.getElementById('diag-logs').textContent = lines.length ? lines.join('\n') : 'Логи пока пусты.';
+  }
+
+  document.getElementById('btn-refresh-diag')?.addEventListener('click', loadDiag);
+  document.getElementById('btn-capture-now')?.addEventListener('click', () => {
+    window.BionicAndroid?.captureSnapshot?.('manual_diag');
+    setTimeout(loadDiag, 450);
+  });
+
+  window.addEventListener('error', (e) => {
+    sendDiagLog('error', `JS error: ${e.message} @ ${e.filename}:${e.lineno}`);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    sendDiagLog('error', `Promise rejection: ${e.reason?.message || e.reason}`);
+  });
+  const origConsoleErr = console.error.bind(console);
+  console.error = (...args) => {
+    origConsoleErr(...args);
+    sendDiagLog('error', args.map((a) => String(a)).join(' '));
+  };
+
   // Boot
-  refreshStatus();
-  refreshSessions();
-  setInterval(refreshStatus, 15000);
+  refreshStatus().then(pushUIState);
+  refreshSessions().then(pushUIState);
+  setInterval(() => {
+    refreshStatus();
+    pushUIState();
+  }, 15000);
 })();

@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
 	"bionicforge/internal/agent"
 	"bionicforge/internal/config"
+	"bionicforge/internal/diag"
 	"bionicforge/internal/memory"
 	"bionicforge/internal/router"
 	"bionicforge/internal/tools"
@@ -23,6 +26,7 @@ type Server struct {
 	mu           sync.RWMutex
 	cfg          config.Config
 	store        *memory.Store
+	hub          *diag.Hub
 	buildVariant string
 	mux          *http.ServeMux
 }
@@ -31,9 +35,12 @@ func New(cfg config.Config, store *memory.Store, buildVariant string) *Server {
 	if buildVariant == "" {
 		buildVariant = "bionic-arm64"
 	}
+	hub := diag.NewHub(cfg.DataDir)
+	hub.Log("go", "info", fmt.Sprintf("BionicForge v%s started (variant=%s, ws=%s)", config.AppVersion, buildVariant, cfg.WorkspaceDir), nil)
 	s := &Server{
 		cfg:          cfg,
 		store:        store,
+		hub:          hub,
 		buildVariant: buildVariant,
 		mux:          http.NewServeMux(),
 	}
@@ -67,6 +74,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/about", s.handleAbout)
 	s.mux.HandleFunc("GET /api/docs", s.handleDocs)
 	s.mux.HandleFunc("POST /api/chat/stream", s.handleChatStream)
+	s.mux.HandleFunc("GET /api/diag/logs", s.handleDiagLogs)
+	s.mux.HandleFunc("POST /api/diag/log", s.handleDiagLogPost)
+	s.mux.HandleFunc("POST /api/diag/ui-state", s.handleDiagUIState)
+	s.mux.HandleFunc("POST /api/diag/screen", s.handleDiagScreenPost)
+	s.mux.HandleFunc("GET /api/diag/screen.png", s.handleDiagScreenGet)
+	s.mux.HandleFunc("GET /api/diag/snapshot", s.handleDiagSnapshot)
 
 	subFS, _ := fs.Sub(web.Assets, ".")
 	fileSrv := http.FileServer(http.FS(subFS))
@@ -371,7 +384,24 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 
 	var writeMu sync.Mutex
+	s.hub.Log("agent", "info", fmt.Sprintf("turn start session=%s model=%q images=%d", sess.ID, req.Model, len(req.Images)), nil)
 	sendEvent := func(ev agent.Event) {
+		switch ev.Type {
+		case "meta":
+			s.hub.Log("router", "info", fmt.Sprintf("routed model=%s backend=%s tokens=%d/%d", ev.Model, ev.Backend, ev.Tokens, ev.Window), nil)
+		case "tool_start":
+			s.hub.Log("tools", "info", fmt.Sprintf("tool_start %s %s", ev.Tool, ev.Args), nil)
+		case "tool_end":
+			s.hub.Log("tools", "info", fmt.Sprintf("tool_end %s (%d bytes)", ev.Tool, len(ev.Output)), nil)
+		case "compacted":
+			s.hub.Log("agent", "warn", ev.Text, nil)
+		case "approval_required":
+			s.hub.Log("agent", "warn", "approval required: "+ev.Command, nil)
+		case "error":
+			s.hub.Log("agent", "error", ev.Text, nil)
+		case "done":
+			s.hub.Log("agent", "info", fmt.Sprintf("turn done model=%s tokens=%d/%d steps=%d", ev.Model, ev.Tokens, ev.Window, ev.Step), nil)
+		}
 		payload := struct {
 			agent.Event
 			SessionID string `json:"session_id,omitempty"`
@@ -389,4 +419,121 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if err := agent.RunTurn(ctx, cfg, s.store, &sess, req.Message, req.Images, req.Model, req.ApprovedCommands, sendEvent); err != nil {
 		sendEvent(agent.Event{Type: "error", Text: err.Error()})
 	}
+}
+
+func (s *Server) handleDiagLogs(w http.ResponseWriter, r *http.Request) {
+	limit := 150
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logs": s.hub.Logs(limit, source),
+	})
+}
+
+func (s *Server) handleDiagLogPost(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Source  string `json:"source"`
+		Level   string `json:"level"`
+		Message string `json:"message"`
+		Meta    any    `json:"meta"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.hub.Log(body.Source, body.Level, body.Message, body.Meta)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDiagUIState(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		UIBridgeURL *string       `json:"ui_bridge_url"`
+		Foreground  *bool         `json:"foreground"`
+		UIState     *diag.UIState `json:"ui_state"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if body.UIBridgeURL != nil || body.Foreground != nil {
+		url := ""
+		if body.UIBridgeURL != nil {
+			url = *body.UIBridgeURL
+		}
+		fg := false
+		if body.Foreground != nil {
+			fg = *body.Foreground
+		}
+		s.hub.SetUIBridge(url, fg)
+	}
+	if body.UIState != nil {
+		s.hub.SetUIState(*body.UIState)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDiagScreenPost(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 8*1024*1024))
+	if err != nil || len(raw) < 8 {
+		http.Error(w, "invalid png payload", http.StatusBadRequest)
+		return
+	}
+	trigger := strings.TrimSpace(r.URL.Query().Get("trigger"))
+	if trigger == "" {
+		trigger = "upload"
+	}
+	if err := s.hub.SaveScreen(raw, trigger); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.hub.Log("kotlin", "info", fmt.Sprintf("screen captured (%s, %d bytes)", trigger, len(raw)), nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bytes": len(raw)})
+}
+
+func (s *Server) handleDiagScreenGet(w http.ResponseWriter, r *http.Request) {
+	pngBytes, mode, info, err := s.hub.GetScreen()
+	if err != nil {
+		http.Error(w, "no screenshot available yet: "+err.Error(), http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-BionicForge-Screen", mode)
+	w.Header().Set("X-BionicForge-Captured-At", strconv.FormatInt(info.CapturedAt, 10))
+	w.Header().Set("X-BionicForge-Trigger", info.Trigger)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pngBytes)
+}
+
+func (s *Server) handleDiagSnapshot(w http.ResponseWriter, r *http.Request) {
+	cfg := s.getConfig()
+	probe := router.ProbeAll(cfg, tools.ResolveTitaniumToken(cfg))
+	uiState, screen := s.hub.State()
+	sessions := s.store.ListSessions()
+	var activeSess *memory.Session
+	if uiState.SessionID != "" {
+		if loaded, err := s.store.LoadSession(uiState.SessionID); err == nil {
+			activeSess = &loaded
+		}
+	} else if len(sessions) > 0 {
+		if loaded, err := s.store.LoadSession(sessions[0].ID); err == nil {
+			activeSess = &loaded
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"app":            config.AppName,
+		"version":        config.AppVersion,
+		"version_code":   config.VersionCode,
+		"build_variant":  s.buildVariant,
+		"probe":          probe,
+		"ui_state":       uiState,
+		"screen":         screen,
+		"sessions_count": len(sessions),
+		"active_session": activeSess,
+		"recent_logs":    s.hub.Logs(100, ""),
+	})
 }

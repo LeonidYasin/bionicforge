@@ -66,6 +66,45 @@ func TestHealthAndAboutAndDocs(t *testing.T) {
 		t.Fatalf("root index failed: err=%v", err)
 	}
 	resp.Body.Close()
+
+	// 5. Built-in diagnostics: log, ui-state, screen upload/download, snapshot
+	logPayload := `{"source":"webview","level":"warn","message":"test diagnostic line"}`
+	resp, err = http.Post(ts.URL+"/api/diag/log", "application/json", strings.NewReader(logPayload))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("diag log post failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	uiPayload := `{"foreground":true,"ui_state":{"title":"BionicForge","viewport":"390x844","attached_count":1}}`
+	resp, err = http.Post(ts.URL+"/api/diag/ui-state", "application/json", strings.NewReader(uiPayload))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("diag ui-state post failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	fakePNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	resp, err = http.Post(ts.URL+"/api/diag/screen?trigger=unit", "image/png", bytes.NewReader(fakePNG))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("diag screen post failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	resp, err = http.Get(ts.URL + "/api/diag/screen.png")
+	if err != nil || resp.StatusCode != 200 || resp.Header.Get("X-BionicForge-Screen") != "cached" {
+		t.Fatalf("diag screen get failed: err=%v resp=%v hdr=%s", err, resp, resp.Header.Get("X-BionicForge-Screen"))
+	}
+	resp.Body.Close()
+
+	resp, err = http.Get(ts.URL + "/api/diag/snapshot")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("diag snapshot failed: err=%v resp=%v", err, resp)
+	}
+	var snap map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&snap)
+	resp.Body.Close()
+	if snap["version"] != config.AppVersion {
+		t.Fatalf("unexpected snapshot version: %v", snap["version"])
+	}
 }
 
 func TestChatStreamWithMockLLM(t *testing.T) {

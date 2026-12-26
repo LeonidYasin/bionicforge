@@ -10,7 +10,8 @@ Native ARM64 Bionic Go runtime (`libbionicforge.so` / `bionicforge` CLI) that po
 - `internal/router`: Live probe & auto-routing between PC LAN (`192.168.0.50:8080/v1`), on-device EdgeBridge AI (`127.0.0.1:8080/v1`), optional Cloud OpenAI API, and TubePilot/Titanium MCP servers; SSE streaming + `<think>` separation.
 - `internal/tools`: 12 bounded tools (`list_dir`, `grep_search`, `read_file`, `edit_file`, `write_file`, `run_shell`, `pc_ssh`, `browser_mcp`, `memory_search`, `memory_save`, `web_fetch`, `inspect_image`).
 - `internal/agent`: Compact system prompt, 72% auto-compaction, Loop Guard (breaks identical repeated tool calls & oscillation), and destructive command confirmation pause.
-- `internal/server`: HTTP API + SSE streaming server (`/api/chat/stream`, `/api/status`, `/api/config`, `/api/ssh/keygen`, `/api/sessions/*`, `/api/knowledge`, `/api/about`, `/api/docs`, `/health`).
+- `internal/server`: HTTP API + SSE streaming server (`/api/chat/stream`, `/api/status`, `/api/config`, `/api/ssh/keygen`, `/api/sessions/*`, `/api/knowledge`, `/api/about`, `/api/docs`, `/api/diag/logs`, `/api/diag/snapshot`, `/api/diag/screen.png`, `/health`).
+- `internal/diag`: thread-safe ring buffer logger (Go/Agent/Tools/WebView/Kotlin), live UI state tracker, and on-demand/cached `PixelCopy` PNG screen snapshot store.
 - `internal/web`: Embedded modern HTML/CSS/JS UI using native `<dialog>` modals and horizontal scroll-snap navigation drawer.
 
 ## Build & Test on ARM64 Android

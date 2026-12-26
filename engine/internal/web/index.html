@@ -55,10 +55,10 @@
   <footer class="composer-wrap">
     <div id="attachment-strip" class="attachment-strip" hidden></div>
     <form id="chat-form" class="composer">
-      <label class="attach-btn" title="Прикрепить фото (Vision)">
-        <input type="file" id="image-input" accept="image/*" multiple hidden>
+      <button type="button" id="btn-attach" class="attach-btn" title="Прикрепить фото (Vision)" aria-label="Прикрепить фото">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6h-1.5v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6h-1.5Z"/></svg>
-      </label>
+      </button>
+      <input type="file" id="image-input" accept="image/*" multiple class="sr-only" tabindex="-1">
       <textarea id="prompt-input" rows="1" placeholder="Задача для агента (Shift+Enter — новая строка)…" autocomplete="off"></textarea>
       <button type="submit" id="btn-send" class="send-btn" aria-label="Отправить">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M2 21L23 12L2 3v7l15 2l-15 2v7Z"/></svg>
@@ -83,6 +83,7 @@
         <div class="drawer-actions">
           <button type="button" data-open="dlg-settings">Настройки роутинга и SSH</button>
           <button type="button" data-open="dlg-memory">Память и уроки (RAG)</button>
+          <button type="button" data-open="dlg-diag">Диагностика и логи</button>
           <button type="button" data-open="dlg-readme">README проекта</button>
           <button type="button" data-open="dlg-help">Справка</button>
           <button type="button" data-open="dlg-about">О программе</button>
@@ -101,6 +102,7 @@
     <div class="sysmenu-list">
       <button type="button" data-open="dlg-settings">Настройки роутинга, SSH и MCP</button>
       <button type="button" data-open="dlg-memory">Память проекта и уроки (RAG)</button>
+      <button type="button" data-open="dlg-diag">Диагностика, логи и экран</button>
       <button type="button" data-open="dlg-readme">README (Документация)</button>
       <button type="button" data-open="dlg-help">Справка</button>
       <button type="button" data-open="dlg-about">О программе</button>
@@ -230,6 +232,22 @@
       <button type="button" class="close-btn" data-close-dialog="dlg-help" aria-label="Закрыть">✕</button>
     </div>
     <div id="help-body" class="modal-body doc-prose">Загрузка…</div>
+  </dialog>
+
+  <!-- Live Diagnostics Dialog -->
+  <dialog id="dlg-diag" class="modal-dialog" closedby="any" aria-labelledby="diag-title">
+    <div class="modal-head">
+      <h2 id="diag-title">Диагностика, логи и снимок экрана</h2>
+      <button type="button" class="close-btn" data-close-dialog="dlg-diag" aria-label="Закрыть">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="row-actions">
+        <button type="button" id="btn-refresh-diag" class="chip-btn">Обновить</button>
+        <button type="button" id="btn-capture-now" class="chip-btn">Снять снимок</button>
+      </div>
+      <div id="diag-meta" class="doc-prose"></div>
+      <pre id="diag-logs" class="doc-pre" role="region" aria-label="Журнал диагностики" tabindex="0">Загрузка…</pre>
+    </div>
   </dialog>
 
   <!-- Destructive Command Confirmation Dialog -->
