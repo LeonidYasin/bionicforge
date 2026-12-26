@@ -70,15 +70,24 @@
     }
   }
 
+  html, body {
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    overflow: hidden;
+  }
+
   body {
     font-family: var(--font-sans);
     background: var(--bg);
     color: var(--fg);
     display: flex;
     flex-direction: column;
-    block-size: 100dvh;
-    overflow: hidden;
     line-height: 1.45;
+  }
+
+  [hidden] {
+    display: none !important;
   }
 
   button, input, select, textarea {
@@ -204,7 +213,9 @@
 
   .chat-main {
     flex: 1;
+    min-block-size: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 12px 10px;
     display: flex;
     flex-direction: column;
@@ -260,34 +271,106 @@
     background: var(--bg-elev);
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
     word-break: break-word;
   }
   .msg.user {
     align-self: flex-end;
     max-inline-size: 88%;
-    background: var(--bg-muted);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
+    border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
   }
   .msg.assistant {
     align-self: stretch;
   }
+  .tools-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .tools-wrap:empty {
+    display: none;
+  }
   .msg-role {
-    font-size: 0.72rem;
+    font-size: 0.74rem;
     font-weight: 600;
     color: var(--fg-muted);
     display: flex;
+    align-items: center;
     justify-content: space-between;
+    gap: 8px;
+  }
+  .msg-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-inline-size: 0;
+  }
+  .meta-label {
+    font-weight: 400;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .copy-msg-btn, .copy-code-btn {
+    border: 1px solid var(--border);
+    background: var(--bg-muted);
+    color: var(--fg-muted);
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 0.7rem;
+    font-weight: 500;
+    cursor: pointer;
+    flex-shrink: 0;
   }
   .msg-body {
     font-size: 0.92rem;
-    white-space: pre-wrap;
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .msg-body:empty {
+    display: none;
+  }
+  .msg-body p, .msg-body h3, .msg-body h4 {
+    margin: 0;
+  }
+  .msg-body h3 {
+    font-size: 1rem;
+    margin-block-start: 4px;
+  }
+  .msg-body h4 {
+    font-size: 0.94rem;
+    margin-block-start: 2px;
+  }
+  .msg-body ul, .msg-body ol {
+    margin: 0;
+    padding-inline-start: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .code-block {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg);
+    margin: 2px 0;
+  }
+  .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    background: var(--bg-muted);
+    border-block-end: 1px solid var(--border);
+    font-size: 0.72rem;
+    color: var(--fg-muted);
   }
   .msg-body pre {
-    margin: 6px 0;
+    margin: 0;
     padding: 8px 10px;
-    border-radius: 8px;
-    background: var(--bg);
-    border: 1px solid var(--border);
     overflow-x: auto;
     font-family: var(--font-mono);
     font-size: 0.8rem;
@@ -295,6 +378,15 @@
   .msg-body code {
     font-family: var(--font-mono);
     font-size: 0.84em;
+    background: var(--bg-muted);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+  .msg-body pre code {
+    background: transparent;
+    padding: 0;
+    border-radius: 0;
+    font-size: inherit;
   }
   .msg-images {
     display: flex;
@@ -329,7 +421,7 @@
   }
 
   .composer-wrap {
-    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    padding: 8px 10px;
     background: var(--bg-elev);
     border-block-start: 1px solid var(--border);
     flex-shrink: 0;
@@ -400,9 +492,10 @@
   }
   #prompt-input {
     flex: 1;
-    min-block-size: 40px;
-    max-block-size: 140px;
-    padding: 8px 10px;
+    min-block-size: 42px;
+    max-block-size: 132px;
+    padding: 9px 12px;
+    line-height: 1.38;
     border-radius: 10px;
     border: 1px solid var(--border);
     background: var(--bg);
@@ -421,13 +514,14 @@
   }
 
   .modal-dialog {
+    margin: auto;
     padding: 0;
     border: 1px solid var(--border);
     border-radius: 14px;
     background: var(--bg-elev);
     color: var(--fg);
     inline-size: min(94vw, 600px);
-    max-block-size: 88dvh;
+    max-block-size: 86%;
     overflow: hidden;
     display: flex;
     flex-direction: column;

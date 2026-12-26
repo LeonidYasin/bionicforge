@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -30,6 +31,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -79,9 +83,16 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val bgColor = if (isNight) 0xFF0F1116.toInt() else 0xFFF6F7FB.toInt()
 
-        rootView = FrameLayout(this)
-        webView = WebView(this)
+        rootView = FrameLayout(this).apply {
+            setBackgroundColor(bgColor)
+        }
+        webView = WebView(this).apply {
+            setBackgroundColor(bgColor)
+        }
         spinner = ProgressBar(this).apply {
             isIndeterminate = true
         }
@@ -99,6 +110,15 @@ class MainActivity : AppCompatActivity() {
         )
         rootView.addView(spinner, lp)
         setContentView(rootView)
+
+        val insetsCtrl = WindowCompat.getInsetsController(window, rootView)
+        insetsCtrl.isAppearanceLightStatusBars = !isNight
+        insetsCtrl.isAppearanceLightNavigationBars = !isNight
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, windowInsets ->
+            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            windowInsets
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true

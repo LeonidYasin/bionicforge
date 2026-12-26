@@ -121,8 +121,47 @@
     const closeBtn = e.target.closest('[data-close-dialog]');
     if (closeBtn) {
       closeModal(closeBtn.dataset.closeDialog);
+      return;
+    }
+    const copyMsgBtn = e.target.closest('.copy-msg-btn');
+    if (copyMsgBtn) {
+      const card = copyMsgBtn.closest('.msg');
+      copyText(card?.dataset.rawText || card?.querySelector('.msg-body')?.innerText || '', copyMsgBtn);
+      return;
+    }
+    const copyCodeBtn = e.target.closest('.copy-code-btn');
+    if (copyCodeBtn) {
+      const pre = copyCodeBtn.closest('.code-block')?.querySelector('pre code');
+      copyText(pre?.textContent || '', copyCodeBtn);
     }
   });
+
+  async function copyText(str, btn) {
+    if (!str) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(str);
+      } else {
+        throw new Error('fallback');
+      }
+    } catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = '✓';
+      setTimeout(() => {
+        btn.textContent = prev;
+      }, 1200);
+    }
+  }
 
   // --- API helpers ---
   async function api(path, opts = {}) {
@@ -141,17 +180,87 @@
       .replace(/>/g, '&gt;');
   }
 
+  function formatInlineMD(escaped) {
+    return escaped
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  }
+
+  function renderMarkdownSegment(rawText) {
+    const lines = escapeHTML(rawText).split(/\r?\n/);
+    const out = [];
+    let listTag = '';
+    let para = [];
+
+    const flushPara = () => {
+      if (para.length) {
+        out.push(`<p>${para.join('<br>')}</p>`);
+        para = [];
+      }
+    };
+    const flushList = () => {
+      if (listTag) {
+        out.push(`</${listTag}>`);
+        listTag = '';
+      }
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        flushPara();
+        flushList();
+        continue;
+      }
+      const h3 = trimmed.match(/^###\s+(.+)$/);
+      const h2 = trimmed.match(/^#{1,2}\s+(.+)$/);
+      const ul = trimmed.match(/^[-*]\s+(.+)$/);
+      const ol = trimmed.match(/^\d+\.\s+(.+)$/);
+
+      if (h3) {
+        flushPara();
+        flushList();
+        out.push(`<h4>${formatInlineMD(h3[1])}</h4>`);
+      } else if (h2) {
+        flushPara();
+        flushList();
+        out.push(`<h3>${formatInlineMD(h2[1])}</h3>`);
+      } else if (ul) {
+        flushPara();
+        if (listTag !== 'ul') {
+          flushList();
+          listTag = 'ul';
+          out.push('<ul>');
+        }
+        out.push(`<li>${formatInlineMD(ul[1])}</li>`);
+      } else if (ol) {
+        flushPara();
+        if (listTag !== 'ol') {
+          flushList();
+          listTag = 'ol';
+          out.push('<ol>');
+        }
+        out.push(`<li>${formatInlineMD(ol[1])}</li>`);
+      } else {
+        flushList();
+        para.push(formatInlineMD(line));
+      }
+    }
+    flushPara();
+    flushList();
+    return out.join('');
+  }
+
   function renderRichText(raw) {
     const parts = String(raw || '').split(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g);
     let html = '';
     for (let i = 0; i < parts.length; i++) {
       if (i % 3 === 0) {
-        let text = escapeHTML(parts[i]);
-        text = text.replace(/`([^`\n]+)`/g, '<code>$1</code>');
-        html += text;
+        html += renderMarkdownSegment(parts[i]);
       } else if (i % 3 === 2) {
         const lang = escapeHTML(parts[i - 1] || 'code');
-        html += `<pre role="region" aria-label="Код (${lang})" tabindex="0"><code>${escapeHTML(parts[i])}</code></pre>`;
+        html += `<div class="code-block"><div class="code-head"><span>${lang}</span><button type="button" class="copy-code-btn">Копировать</button></div><pre role="region" aria-label="Код (${lang})" tabindex="0"><code>${escapeHTML(parts[i])}</code></pre></div>`;
       }
     }
     return html;
@@ -283,8 +392,15 @@
   function createAssistantCard() {
     const card = document.createElement('article');
     card.className = 'msg assistant';
+    card.dataset.rawText = '';
     card.innerHTML = `
-      <div class="msg-role"><span>BionicForge</span><span class="meta-label"></span></div>
+      <div class="msg-role">
+        <span>BionicForge</span>
+        <div class="msg-actions">
+          <span class="meta-label"></span>
+          <button type="button" class="copy-msg-btn" title="Копировать сообщение" aria-label="Копировать сообщение">Копировать</button>
+        </div>
+      </div>
       <details class="trace-box" hidden><summary>Размышления</summary><pre class="reasoning-pre"></pre></details>
       <div class="tools-wrap"></div>
       <div class="msg-body"></div>
@@ -322,7 +438,8 @@
           addToolEntry(currentCard, tc.function?.name || 'tool', tc.function?.arguments || '', '');
         }
         if (typeof m.content === 'string' && m.content) {
-          currentCard.querySelector('.msg-body').innerHTML = renderRichText(m.content);
+          currentCard.dataset.rawText = (currentCard.dataset.rawText ? currentCard.dataset.rawText + '\n' : '') + m.content;
+          currentCard.querySelector('.msg-body').innerHTML = renderRichText(currentCard.dataset.rawText);
         }
       } else if (m.role === 'tool' && currentCard) {
         const lastPre = currentCard.querySelector('.tools-wrap details:last-child .tool-out');
@@ -346,7 +463,8 @@
         if (p.type === 'image_url' && p.image_url?.url) imgs.push(p.image_url.url);
       }
     }
-    card.innerHTML = `<div class="msg-role"><span>Вы</span></div>`;
+    card.dataset.rawText = text;
+    card.innerHTML = `<div class="msg-role"><span>Вы</span><button type="button" class="copy-msg-btn" title="Копировать" aria-label="Копировать">Копировать</button></div>`;
     if (imgs.length) {
       const strip = document.createElement('div');
       strip.className = 'msg-images';
@@ -544,6 +662,7 @@
               tracePre.textContent += ev.text || '';
             } else if (ev.type === 'content') {
               fullContent += ev.text || '';
+              card.dataset.rawText = fullContent;
               bodyEl.innerHTML = renderRichText(fullContent);
               scrollBottom();
             } else if (ev.type === 'tool_start') {
@@ -680,7 +799,7 @@
 
   document.getElementById('btn-copy-key')?.addEventListener('click', async () => {
     if (!els.sshPubKey.value) return;
-    await navigator.clipboard?.writeText(els.sshPubKey.value);
+    await copyText(els.sshPubKey.value);
     els.settingsMsg.textContent = 'Публичный ключ скопирован в буфер.';
     els.settingsMsg.hidden = false;
   });
@@ -689,7 +808,7 @@
     const pub = els.sshPubKey.value.trim();
     if (!pub) return;
     const cmd = `$d="$HOME\\.ssh"; New-Item -ItemType Directory -Force $d | Out-Null; Add-Content -Path "$d\\authorized_keys" -Value '${pub}'`;
-    await navigator.clipboard?.writeText(cmd);
+    await copyText(cmd);
     els.settingsMsg.textContent = 'PowerShell-команда скопирована: выполните её на ПК.';
     els.settingsMsg.hidden = false;
   });
@@ -844,6 +963,12 @@
     origConsoleErr(...args);
     sendDiagLog('error', args.map((a) => String(a)).join(' '));
   };
+
+  // Lock document scroll position when virtual keyboard opens/closes
+  window.visualViewport?.addEventListener('resize', () => {
+    window.scrollTo(0, 0);
+    scrollBottom();
+  });
 
   // Boot
   refreshStatus().then(pushUIState);
