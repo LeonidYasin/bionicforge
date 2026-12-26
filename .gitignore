@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+app/src/main/jniLibs/arm64-v8a/libbionicforge.so
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+engine/bionicforge
+engine/data/
+.DS_Store

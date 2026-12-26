@@ -1,0 +1,433 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"bionicforge/internal/config"
+	"bionicforge/internal/memory"
+	"bionicforge/internal/router"
+	"bionicforge/internal/tools"
+)
+
+type Event struct {
+	Type    string `json:"type"` // meta | reasoning | content | tool_start | tool_end | compacted | approval_required | done | error
+	Text    string `json:"text,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Backend string `json:"backend,omitempty"`
+	Tool    string `json:"tool,omitempty"`
+	Args    string `json:"args,omitempty"`
+	Output  string `json:"output,omitempty"`
+	Command string `json:"command,omitempty"`
+	Tokens  int    `json:"tokens,omitempty"`
+	Window  int    `json:"window,omitempty"`
+	Step    int    `json:"step,omitempty"`
+}
+
+func EstimateMessageTokens(m memory.Message) int {
+	total := 8
+	switch v := m.Content.(type) {
+	case string:
+		total += len(v)/3 + 1
+	case []any:
+		for _, part := range v {
+			if pm, ok := part.(map[string]any); ok {
+				if pm["type"] == "image_url" {
+					total += 256
+				} else if txt, ok := pm["text"].(string); ok {
+					total += len(txt)/3 + 1
+				}
+			}
+		}
+	default:
+		b, _ := json.Marshal(v)
+		total += len(b)/3 + 1
+	}
+	if m.ReasoningContent != "" {
+		total += len(m.ReasoningContent) / 4
+	}
+	for _, tc := range m.ToolCalls {
+		total += (len(tc.Function.Name)+len(tc.Function.Arguments))/3 + 8
+	}
+	return total
+}
+
+func EstimateSessionTokens(sess *memory.Session) int {
+	total := 600 // base system prompt + compact tool schemas
+	if sess.Summary != "" {
+		total += len(sess.Summary)/3 + 32
+	}
+	for _, m := range sess.Messages {
+		total += EstimateMessageTokens(m)
+	}
+	return total
+}
+
+func BuildSystemPrompt(cfg config.Config, store *memory.Store, userQuery, summary string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "You are BionicForge, a precise local coding & automation agent on ARM64 Android.\n")
+	fmt.Fprintf(&sb, "Workspace: %s\n", cfg.WorkspaceDir)
+	fmt.Fprintf(&sb, "Rules:\n")
+	fmt.Fprintf(&sb, "1. Locate with grep_search or list_dir BEFORE read_file. Read only needed line ranges.\n")
+	fmt.Fprintf(&sb, "2. Edit cleanly with edit_file; verify builds/tests with run_shell or pc_ssh.\n")
+	fmt.Fprintf(&sb, "3. Never fabricate file paths, symbols, or command outputs; report only observed results.\n")
+	fmt.Fprintf(&sb, "4. Never repeat an identical tool call that returned the same output—change parameters or conclude.\n")
+	fmt.Fprintf(&sb, "5. Save important discoveries/fixes via memory_save so future sessions avoid the same trap.\n")
+
+	if userQuery != "" && store != nil {
+		hits := store.SearchKnowledge(userQuery, 2)
+		if len(hits) > 0 {
+			sb.WriteString("\nRelevant Project Memory:\n")
+			for _, h := range hits {
+				fmt.Fprintf(&sb, "- [%s] %s: %s\n", h.Item.Kind, h.Item.Title, capStr(h.Item.Content, 240))
+			}
+		}
+	}
+	if summary != "" {
+		sb.WriteString("\nPrior Conversation Summary:\n")
+		sb.WriteString(summary)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+func CompactSession(ctx context.Context, cfg config.Config, store *memory.Store, target router.Target, sess *memory.Session, force bool) (bool, int, error) {
+	if sess == nil || len(sess.Messages) < 6 {
+		return false, EstimateSessionTokens(sess), nil
+	}
+	win := target.ContextWindow
+	if win <= 0 {
+		win = 32768
+	}
+	threshold := int(float64(win) * 0.72)
+	est := EstimateSessionTokens(sess)
+	if !force && est < threshold {
+		return false, est, nil
+	}
+
+	keepBudget := min(8000, win/4)
+	if keepBudget < 1200 {
+		keepBudget = 1200
+	}
+	// Find split boundary preserving recent user turn + its tool responses intact
+	cutIdx := len(sess.Messages) - 2
+	acc := 0
+	for i := len(sess.Messages) - 1; i >= 0; i-- {
+		acc += EstimateMessageTokens(sess.Messages[i])
+		if sess.Messages[i].Role == "user" && acc >= keepBudget {
+			cutIdx = i
+			break
+		}
+		if i == 0 {
+			cutIdx = 0
+		}
+	}
+	if cutIdx <= 1 {
+		// Nothing older to summarize cleanly; drop reasoning bloat from older messages
+		changed := false
+		for i := 0; i < len(sess.Messages)-2; i++ {
+			if sess.Messages[i].ReasoningContent != "" {
+				sess.Messages[i].ReasoningContent = ""
+				changed = true
+			}
+		}
+		if !force && !changed {
+			return false, EstimateSessionTokens(sess), nil
+		}
+		if cutIdx <= 0 {
+			return changed, EstimateSessionTokens(sess), nil
+		}
+	}
+
+	older := sess.Messages[:cutIdx]
+	recent := sess.Messages[cutIdx:]
+
+	var histText strings.Builder
+	if sess.Summary != "" {
+		histText.WriteString("Previous summary:\n" + sess.Summary + "\n\nNewer turns to fold in:\n")
+	}
+	for _, m := range older {
+		txt := extractPlainText(m.Content)
+		if txt == "" && len(m.ToolCalls) > 0 {
+			var names []string
+			for _, tc := range m.ToolCalls {
+				names = append(names, tc.Function.Name)
+			}
+			txt = "[tool calls: " + strings.Join(names, ", ") + "]"
+		}
+		if len(txt) > 500 {
+			txt = txt[:500] + "..."
+		}
+		if txt != "" {
+			fmt.Fprintf(&histText, "%s: %s\n", strings.ToUpper(m.Role), txt)
+		}
+	}
+
+	summary := ""
+	if target.BaseURL != "" && histText.Len() > 0 {
+		sumCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		req := router.ChatRequest{
+			Model: target.ModelID,
+			Messages: []memory.Message{
+				{Role: "system", Content: "Summarize the conversation concisely in 5-10 bullet points keeping exact file paths, symbol names, errors, commands, and current status. Output only the bullets."},
+				{Role: "user", Content: capStr(histText.String(), 12000)},
+			},
+			MaxTokens: 700,
+			Stream:    false,
+		}
+		if res, err := router.StreamChat(sumCtx, target, req, nil); err == nil && strings.TrimSpace(res.Content) != "" {
+			summary = strings.TrimSpace(res.Content)
+		}
+	}
+	if summary == "" {
+		summary = capStr(histText.String(), 1800)
+	}
+
+	sess.Summary = summary
+	sess.Messages = recent
+	if store != nil {
+		_ = store.SaveSession(*sess)
+	}
+	return true, EstimateSessionTokens(sess), nil
+}
+
+func RunTurn(
+	ctx context.Context,
+	cfg config.Config,
+	store *memory.Store,
+	sess *memory.Session,
+	userText string,
+	imageURLs []string,
+	requestedModel string,
+	approvedCmds map[string]bool,
+	emit func(Event),
+) error {
+	if sess.ID == "" {
+		sess.ID = fmt.Sprintf("ses_%d", time.Now().UnixNano())
+	}
+	if sess.Workspace == "" {
+		sess.Workspace = cfg.WorkspaceDir
+	}
+
+	// Build user message (multimodal if images attached)
+	if len(imageURLs) > 0 {
+		parts := []any{map[string]any{"type": "text", "text": userText}}
+		for _, u := range imageURLs {
+			parts = append(parts, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]any{"url": u},
+			})
+		}
+		sess.Messages = append(sess.Messages, memory.Message{
+			Role:      "user",
+			Content:   parts,
+			Timestamp: time.Now().Unix(),
+		})
+	} else if strings.TrimSpace(userText) != "" {
+		sess.Messages = append(sess.Messages, memory.Message{
+			Role:      "user",
+			Content:   userText,
+			Timestamp: time.Now().Unix(),
+		})
+	}
+
+	if sess.Title == "" || sess.Title == "New Session" {
+		t := strings.TrimSpace(userText)
+		if len([]rune(t)) > 48 {
+			t = string([]rune(t)[:48]) + "…"
+		}
+		if t != "" {
+			sess.Title = t
+		}
+	}
+
+	tiTok := tools.ResolveTitaniumToken(cfg)
+	rep := router.ProbeAll(cfg, tiTok)
+	hasImgs := len(imageURLs) > 0
+	target, err := router.ResolveTarget(cfg, rep, requestedModel, hasImgs)
+	if err != nil {
+		emit(Event{Type: "error", Text: err.Error()})
+		return err
+	}
+	sess.Model = target.Backend + "/" + target.ModelID
+
+	emit(Event{
+		Type:    "meta",
+		Model:   sess.Model,
+		Backend: target.Backend,
+		Tokens:  EstimateSessionTokens(sess),
+		Window:  target.ContextWindow,
+	})
+
+	runner := &tools.Runner{
+		Cfg:      func() config.Config { return cfg },
+		Store:    store,
+		Approved: approvedCmds,
+	}
+
+	maxSteps := cfg.MaxAgentSteps
+	if maxSteps <= 0 {
+		maxSteps = 16
+	}
+
+	var sigHistory []string
+	loopNudges := 0
+	toolDefs := tools.Definitions()
+
+	for step := 1; step <= maxSteps; step++ {
+		compacted, est, _ := CompactSession(ctx, cfg, store, target, sess, false)
+		if compacted {
+			emit(Event{Type: "compacted", Tokens: est, Window: target.ContextWindow, Text: fmt.Sprintf("Автосжатие контекста → ~%d токенов", est)})
+		}
+
+		sysPrompt := BuildSystemPrompt(cfg, store, userText, sess.Summary)
+		msgs := make([]memory.Message, 0, len(sess.Messages)+2)
+		msgs = append(msgs, memory.Message{Role: "system", Content: sysPrompt})
+		msgs = append(msgs, sess.Messages...)
+
+		var temp *float64
+		var pres *float64
+		if len(sigHistory) >= 2 && (sigHistory[len(sigHistory)-1] == sigHistory[len(sigHistory)-2] ||
+			(len(sigHistory) >= 4 && sigHistory[len(sigHistory)-1] == sigHistory[len(sigHistory)-3] && sigHistory[len(sigHistory)-2] == sigHistory[len(sigHistory)-4])) {
+			loopNudges++
+			tVal, pVal := 0.65, 0.55
+			temp, pres = &tVal, &pVal
+			msgs = append(msgs, memory.Message{
+				Role:    "system",
+				Content: "[Loop Guard] Stop calling the same tool/arguments repeatedly. Use a different tool/path, or answer the user now based on the evidence already gathered.",
+			})
+			if loopNudges >= 3 {
+				msg := "Остановлено защитой от зацикливания: модель повторно вызывала один и тот же инструмент без прогресса."
+				sess.Messages = append(sess.Messages, memory.Message{Role: "assistant", Content: msg, Timestamp: time.Now().Unix()})
+				_ = store.SaveSession(*sess)
+				emit(Event{Type: "content", Text: msg})
+				emit(Event{Type: "done", Model: sess.Model, Tokens: EstimateSessionTokens(sess), Window: target.ContextWindow})
+				return nil
+			}
+		}
+
+		req := router.ChatRequest{
+			Model:           target.ModelID,
+			Messages:        msgs,
+			Tools:           toolDefs,
+			MaxTokens:       target.MaxOutput,
+			Temperature:     temp,
+			PresencePenalty: pres,
+			Stream:          true,
+		}
+
+		res, err := router.StreamChat(ctx, target, req, func(d router.Delta) {
+			if d.Reasoning != "" {
+				emit(Event{Type: "reasoning", Text: d.Reasoning, Step: step})
+			}
+			if d.Content != "" {
+				emit(Event{Type: "content", Text: d.Content, Step: step})
+			}
+		})
+		if err != nil {
+			emit(Event{Type: "error", Text: err.Error()})
+			return err
+		}
+
+		assistantMsg := memory.Message{
+			Role:             "assistant",
+			Content:          res.Content,
+			ReasoningContent: res.ReasoningContent,
+			ToolCalls:        res.ToolCalls,
+			Timestamp:        time.Now().Unix(),
+		}
+		sess.Messages = append(sess.Messages, assistantMsg)
+		_ = store.SaveSession(*sess)
+
+		if len(res.ToolCalls) == 0 {
+			tok := res.PromptTokens + res.CompletionTokens
+			if tok == 0 {
+				tok = EstimateSessionTokens(sess)
+			}
+			emit(Event{Type: "done", Model: sess.Model, Tokens: tok, Window: target.ContextWindow, Step: step})
+			return nil
+		}
+
+		sig := toolCallSig(res.ToolCalls)
+		sigHistory = append(sigHistory, sig)
+
+		for _, tc := range res.ToolCalls {
+			emit(Event{Type: "tool_start", Tool: tc.Function.Name, Args: capStr(tc.Function.Arguments, 300), Step: step})
+			out, execErr := runner.Execute(ctx, tc.Function.Name, tc.Function.Arguments)
+			var appErr tools.ApprovalError
+			if errors.As(execErr, &appErr) {
+				sess.Messages = append(sess.Messages, memory.Message{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Name:       tc.Function.Name,
+					Content:    "Execution paused awaiting user confirmation for: " + appErr.Command,
+					Timestamp:  time.Now().Unix(),
+				})
+				_ = store.SaveSession(*sess)
+				emit(Event{Type: "approval_required", Command: appErr.Command, Tool: tc.Function.Name, Step: step})
+				return nil
+			}
+			emit(Event{Type: "tool_end", Tool: tc.Function.Name, Output: capStr(out, 1200), Step: step})
+			sess.Messages = append(sess.Messages, memory.Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Name:       tc.Function.Name,
+				Content:    out,
+				Timestamp:  time.Now().Unix(),
+			})
+		}
+		_ = store.SaveSession(*sess)
+	}
+
+	limitNote := fmt.Sprintf("Достигнут лимит шагов агента (%d) для одного хода. Нажмите «Продолжить» или уточните задачу.", maxSteps)
+	sess.Messages = append(sess.Messages, memory.Message{Role: "assistant", Content: limitNote, Timestamp: time.Now().Unix()})
+	_ = store.SaveSession(*sess)
+	emit(Event{Type: "content", Text: "\n\n" + limitNote})
+	emit(Event{Type: "done", Model: sess.Model, Tokens: EstimateSessionTokens(sess), Window: target.ContextWindow})
+	return nil
+}
+
+func toolCallSig(tcs []memory.ToolCall) string {
+	var parts []string
+	for _, tc := range tcs {
+		parts = append(parts, tc.Function.Name+"("+strings.TrimSpace(tc.Function.Arguments)+")")
+	}
+	return strings.Join(parts, ";")
+}
+
+func extractPlainText(content any) string {
+	switch v := content.(type) {
+	case string:
+		return v
+	case []any:
+		var out []string
+		for _, p := range v {
+			if m, ok := p.(map[string]any); ok {
+				if t, ok := m["text"].(string); ok {
+					out = append(out, t)
+				}
+			}
+		}
+		return strings.Join(out, " ")
+	default:
+		return ""
+	}
+}
+
+func capStr(s string, max int) string {
+	rs := []rune(s)
+	if len(rs) <= max {
+		return s
+	}
+	return string(rs[:max]) + "…"
+}
+
+func WorkspaceName(ws string) string {
+	return filepath.Base(ws)
+}

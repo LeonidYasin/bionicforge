@@ -1,0 +1,601 @@
+package tools
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"bionicforge/internal/config"
+	"bionicforge/internal/memory"
+	"golang.org/x/crypto/ssh"
+)
+
+const (
+	MaxReadLines = 150
+	MaxReadBytes = 10 * 1024
+	MaxShellOut  = 8 * 1024
+	MaxWebBytes  = 10 * 1024
+)
+
+var skipDirs = map[string]bool{
+	".git": true, "build": true, ".gradle": true, ".kotlin": true,
+	"node_modules": true, "vendor": true, "__pycache__": true, ".pytest_cache": true,
+}
+
+var destructiveRe = regexp.MustCompile(`(?i)\b(rm\s+-[rf]{1,2}\b|git\s+reset\s+--hard|git\s+push\s+.*--force|mkfs|dd\s+if=|format\s+[a-z]:)`)
+
+type ApprovalError struct {
+	Command string
+}
+
+func (e ApprovalError) Error() string {
+	return "CONFIRM_REQUIRED: destructive shell command requires user confirmation: " + e.Command
+}
+
+type Runner struct {
+	Cfg      func() config.Config
+	Store    *memory.Store
+	Approved map[string]bool
+}
+
+func Definitions() []any {
+	fn := func(name, desc string, props map[string]any, req []string) map[string]any {
+		return map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        name,
+				"description": desc,
+				"parameters": map[string]any{
+					"type":       "object",
+					"properties": props,
+					"required":   req,
+				},
+			},
+		}
+	}
+	return []any{
+		fn("list_dir", "List files/dirs up to max_depth (skips build/.git/vendor).", map[string]any{
+			"path":      map[string]any{"type": "string", "description": "Directory path (relative to workspace or absolute)"},
+			"max_depth": map[string]any{"type": "integer", "description": "Depth 1-4 (default 2)"},
+		}, []string{}),
+		fn("grep_search", "Search text/regex in files (returns max 40 matches with line numbers).", map[string]any{
+			"pattern": map[string]any{"type": "string", "description": "Substring or regex pattern"},
+			"path":    map[string]any{"type": "string", "description": "File or directory path (default workspace)"},
+		}, []string{"pattern"}),
+		fn("read_file", "Read bounded lines of a file (max 150 lines / 10 KB per call).", map[string]any{
+			"path":       map[string]any{"type": "string", "description": "File path"},
+			"start_line": map[string]any{"type": "integer", "description": "1-based start line (default 1)"},
+			"end_line":   map[string]any{"type": "integer", "description": "1-based end line (default start_line+149)"},
+		}, []string{"path"}),
+		fn("edit_file", "Replace exact target text in a file with replacement text.", map[string]any{
+			"path":        map[string]any{"type": "string"},
+			"target":      map[string]any{"type": "string", "description": "Exact existing snippet to match"},
+			"replacement": map[string]any{"type": "string", "description": "New snippet"},
+		}, []string{"path", "target", "replacement"}),
+		fn("write_file", "Create or overwrite a file (creates parent directories).", map[string]any{
+			"path":    map[string]any{"type": "string"},
+			"content": map[string]any{"type": "string"},
+		}, []string{"path", "content"}),
+		fn("run_shell", "Run a Bionic shell command on the phone (via /system/bin/sh).", map[string]any{
+			"command":     map[string]any{"type": "string"},
+			"cwd":         map[string]any{"type": "string"},
+			"timeout_sec": map[string]any{"type": "integer", "description": "Timeout 5-180s (default 45)"},
+		}, []string{"command"}),
+		fn("pc_ssh", "Run a PowerShell/cmd command on the user's Windows PC (RTX 3060) over SSH.", map[string]any{
+			"command":     map[string]any{"type": "string"},
+			"timeout_sec": map[string]any{"type": "integer", "description": "Timeout 5-240s (default 60)"},
+		}, []string{"command"}),
+		fn("browser_mcp", "Call TubePilot (:8778) or Titanium (:8775) browser MCP tools.", map[string]any{
+			"server":    map[string]any{"type": "string", "enum": []string{"tubepilot", "titanium"}},
+			"tool":      map[string]any{"type": "string", "description": "Tool name or 'list' to see tools"},
+			"arguments": map[string]any{"type": "object", "description": "Tool JSON arguments"},
+		}, []string{"server", "tool"}),
+		fn("memory_search", "Search saved project lessons, RAG notes, and fixes.", map[string]any{
+			"query": map[string]any{"type": "string"},
+			"top_k": map[string]any{"type": "integer"},
+		}, []string{"query"}),
+		fn("memory_save", "Save a concise verified lesson or fact into persistent project memory.", map[string]any{
+			"kind":    map[string]any{"type": "string", "enum": []string{"lesson", "fact", "doc"}},
+			"title":   map[string]any{"type": "string"},
+			"content": map[string]any{"type": "string"},
+		}, []string{"title", "content"}),
+		fn("web_fetch", "Fetch an HTTP/HTTPS page or API response as clean text (max 10 KB).", map[string]any{
+			"url": map[string]any{"type": "string"},
+		}, []string{"url"}),
+	}
+}
+
+func resolvePath(ws, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "." {
+		return ws
+	}
+	if filepath.IsAbs(raw) {
+		return filepath.Clean(raw)
+	}
+	return filepath.Clean(filepath.Join(ws, raw))
+}
+
+func ResolveTitaniumToken(cfg config.Config) string {
+	if strings.TrimSpace(cfg.TitaniumToken) != "" {
+		return strings.TrimSpace(cfg.TitaniumToken)
+	}
+	for _, p := range []string{
+		filepath.Join(cfg.WorkspaceDir, "avito", ".bridge_token"),
+		"/storage/emulated/0/AntigravityWorkspace/avito/.bridge_token",
+	} {
+		if b, err := os.ReadFile(p); err == nil {
+			if tok := strings.TrimSpace(string(b)); tok != "" {
+				return tok
+			}
+		}
+	}
+	return ""
+}
+
+func (r *Runner) Execute(ctx context.Context, name string, rawArgs string) (string, error) {
+	var args map[string]any
+	if strings.TrimSpace(rawArgs) != "" {
+		if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+			return fmt.Sprintf("error: invalid JSON arguments: %v", err), nil
+		}
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	cfg := r.Cfg()
+
+	switch name {
+	case "list_dir":
+		return r.listDir(cfg.WorkspaceDir, strArg(args, "path"), intArg(args, "max_depth", 2)), nil
+	case "grep_search":
+		return r.grepSearch(cfg.WorkspaceDir, strArg(args, "pattern"), strArg(args, "path")), nil
+	case "read_file":
+		return r.readFile(cfg.WorkspaceDir, strArg(args, "path"), intArg(args, "start_line", 1), intArg(args, "end_line", 0)), nil
+	case "edit_file":
+		return r.editFile(cfg.WorkspaceDir, strArg(args, "path"), strArg(args, "target"), strArg(args, "replacement")), nil
+	case "write_file":
+		return r.writeFile(cfg.WorkspaceDir, strArg(args, "path"), strArg(args, "content")), nil
+	case "run_shell":
+		return r.runShell(ctx, cfg, strArg(args, "command"), strArg(args, "cwd"), intArg(args, "timeout_sec", 45))
+	case "pc_ssh":
+		return r.pcSSH(ctx, cfg, strArg(args, "command"), intArg(args, "timeout_sec", 60)), nil
+	case "browser_mcp":
+		return r.browserMCP(ctx, cfg, strArg(args, "server"), strArg(args, "tool"), args["arguments"]), nil
+	case "memory_search":
+		res := r.Store.SearchKnowledge(strArg(args, "query"), intArg(args, "top_k", 4))
+		if len(res) == 0 {
+			return "No matching project memories found.", nil
+		}
+		var sb strings.Builder
+		for _, it := range res {
+			fmt.Fprintf(&sb, "- [%s] %s (score=%.2f): %s\n", it.Item.Kind, it.Item.Title, it.Score, it.Item.Content)
+		}
+		return sb.String(), nil
+	case "memory_save":
+		it, err := r.Store.AddKnowledge(strArg(args, "kind"), strArg(args, "title"), strArg(args, "content"), filepath.Base(cfg.WorkspaceDir))
+		if err != nil {
+			return fmt.Sprintf("error saving memory: %v", err), nil
+		}
+		return fmt.Sprintf("Saved memory %s (%s)", it.ID, it.Title), nil
+	case "web_fetch":
+		return webFetch(ctx, strArg(args, "url")), nil
+	default:
+		return fmt.Sprintf("error: unknown tool %q", name), nil
+	}
+}
+
+func (r *Runner) listDir(ws, p string, maxDepth int) string {
+	root := resolvePath(ws, p)
+	if maxDepth < 1 {
+		maxDepth = 1
+	} else if maxDepth > 4 {
+		maxDepth = 4
+	}
+	var lines []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		if rel == "." {
+			return nil
+		}
+		depth := strings.Count(rel, string(filepath.Separator)) + 1
+		if d.IsDir() {
+			if skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			lines = append(lines, rel+"/")
+			if depth >= maxDepth {
+				return filepath.SkipDir
+			}
+		} else {
+			lines = append(lines, rel)
+		}
+		if len(lines) >= 150 {
+			lines = append(lines, "... (truncated at 150 entries; pass a narrower path)")
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Sprintf("error listing %s: %v", root, err)
+	}
+	if len(lines) == 0 {
+		return "(empty directory)"
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (r *Runner) grepSearch(ws, pattern, p string) string {
+	if strings.TrimSpace(pattern) == "" {
+		return "error: pattern is required"
+	}
+	root := resolvePath(ws, p)
+	re, err := regexp.Compile("(?i)" + pattern)
+	useLit := err != nil
+	lowPat := strings.ToLower(pattern)
+
+	var hits []string
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() > 1024*1024 {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 8192), 256*1024)
+		lineNo := 0
+		rel, _ := filepath.Rel(ws, path)
+		for sc.Scan() {
+			lineNo++
+			txt := sc.Text()
+			if strings.ContainsRune(txt, '\x00') {
+				break
+			}
+			matched := false
+			if useLit {
+				matched = strings.Contains(strings.ToLower(txt), lowPat)
+			} else {
+				matched = re.MatchString(txt)
+			}
+			if matched {
+				if len(txt) > 180 {
+					txt = txt[:180] + "..."
+				}
+				hits = append(hits, fmt.Sprintf("%s:%d: %s", rel, lineNo, strings.TrimSpace(txt)))
+				if len(hits) >= 40 {
+					hits = append(hits, "... (truncated at 40 matches; refine pattern or path)")
+					return fs.SkipAll
+				}
+			}
+		}
+		return nil
+	})
+	if len(hits) == 0 {
+		return "No matches found."
+	}
+	return strings.Join(hits, "\n")
+}
+
+func (r *Runner) readFile(ws, p string, startLine, endLine int) string {
+	fp := resolvePath(ws, p)
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return fmt.Sprintf("error reading %s: %v", fp, err)
+	}
+	if startLine < 1 {
+		startLine = 1
+	}
+	if endLine <= 0 || endLine-startLine+1 > MaxReadLines {
+		endLine = startLine + MaxReadLines - 1
+	}
+	lines := strings.Split(string(raw), "\n")
+	total := len(lines)
+	if startLine > total {
+		return fmt.Sprintf("start_line %d exceeds total lines (%d)", startLine, total)
+	}
+	if endLine > total {
+		endLine = total
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "File: %s (lines %d-%d of %d)\n", fp, startLine, endLine, total)
+	for i := startLine - 1; i < endLine; i++ {
+		line := strings.TrimSuffix(lines[i], "\r")
+		if sb.Len()+len(line)+16 > MaxReadBytes {
+			fmt.Fprintf(&sb, "... (truncated at %d bytes; use start_line=%d to continue)\n", MaxReadBytes, i+1)
+			break
+		}
+		fmt.Fprintf(&sb, "%d: %s\n", i+1, line)
+	}
+	return sb.String()
+}
+
+func (r *Runner) editFile(ws, p, target, replacement string) string {
+	fp := resolvePath(ws, p)
+	if target == "" {
+		return "error: target cannot be empty"
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return fmt.Sprintf("error reading %s: %v", fp, err)
+	}
+	src := string(raw)
+	cnt := strings.Count(src, target)
+	if cnt == 0 {
+		return fmt.Sprintf("error: target snippet not found verbatim in %s", fp)
+	}
+	if cnt > 1 {
+		return fmt.Sprintf("error: target matched %d times in %s; include more surrounding context", cnt, fp)
+	}
+	updated := strings.Replace(src, target, replacement, 1)
+	if err := os.WriteFile(fp, []byte(updated), 0o644); err != nil {
+		return fmt.Sprintf("error writing %s: %v", fp, err)
+	}
+	return fmt.Sprintf("Edited %s successfully (1 replacement).", fp)
+}
+
+func (r *Runner) writeFile(ws, p, content string) string {
+	fp := resolvePath(ws, p)
+	if err := os.MkdirAll(filepath.Dir(fp), 0o755); err != nil {
+		return fmt.Sprintf("error creating dir: %v", err)
+	}
+	if err := os.WriteFile(fp, []byte(content), 0o644); err != nil {
+		return fmt.Sprintf("error writing %s: %v", fp, err)
+	}
+	return fmt.Sprintf("Wrote %s (%d bytes).", fp, len(content))
+}
+
+func (r *Runner) runShell(ctx context.Context, cfg config.Config, command, cwd string, timeoutSec int) (string, error) {
+	if strings.TrimSpace(command) == "" {
+		return "error: command is required", nil
+	}
+	if cfg.ConfirmDestructive && destructiveRe.MatchString(command) && !r.Approved[command] {
+		return "", ApprovalError{Command: command}
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = 45
+	} else if timeoutSec > 180 {
+		timeoutSec = 180
+	}
+	workDir := resolvePath(cfg.WorkspaceDir, cwd)
+	cctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	sh := "/system/bin/sh"
+	if _, err := os.Stat(sh); err != nil {
+		sh = "sh"
+	}
+	cmd := exec.CommandContext(cctx, sh, "-c", command)
+	cmd.Dir = workDir
+	if strings.TrimSpace(cfg.ExtraPath) != "" {
+		env := os.Environ()
+		curPath := os.Getenv("PATH")
+		env = append(env, "PATH="+cfg.ExtraPath+":"+curPath)
+		cmd.Env = env
+	}
+	out, err := cmd.CombinedOutput()
+	res := capBytes(string(out), MaxShellOut)
+	if err != nil {
+		return fmt.Sprintf("exit=%v\n%s", err, res), nil
+	}
+	if strings.TrimSpace(res) == "" {
+		return "(exit 0, no output)", nil
+	}
+	return res, nil
+}
+
+func (r *Runner) pcSSH(ctx context.Context, cfg config.Config, command string, timeoutSec int) string {
+	if strings.TrimSpace(command) == "" {
+		return "error: command is required"
+	}
+	if strings.TrimSpace(cfg.SSHHost) == "" || strings.TrimSpace(cfg.SSHUser) == "" {
+		return "error: SSHHost / SSHUser not configured in Settings"
+	}
+	keyPath := cfg.SSHKeyPath
+	rawKey, err := os.ReadFile(keyPath)
+	if err != nil {
+		return fmt.Sprintf("error: cannot read SSH private key at %s (%v). Generate or import a key in Drawer -> PC SSH.", keyPath, err)
+	}
+	signer, err := ssh.ParsePrivateKey(rawKey)
+	if err != nil {
+		return fmt.Sprintf("error parsing SSH key: %v", err)
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = 60
+	} else if timeoutSec > 240 {
+		timeoutSec = 240
+	}
+	sshCfg := &ssh.ClientConfig{
+		User:            cfg.SSHUser,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // Trusted home LAN host
+		Timeout:         10 * time.Second,
+	}
+	addr := cfg.SSHHost
+	if !strings.Contains(addr, ":") {
+		addr += ":22"
+	}
+	client, err := ssh.Dial("tcp", addr, sshCfg)
+	if err != nil {
+		return fmt.Sprintf("SSH dial error (%s): %v", addr, err)
+	}
+	defer client.Close()
+
+	sess, err := client.NewSession()
+	if err != nil {
+		return fmt.Sprintf("SSH session error: %v", err)
+	}
+	defer sess.Close()
+
+	type resMsg struct {
+		out []byte
+		err error
+	}
+	ch := make(chan resMsg, 1)
+	go func() {
+		o, e := sess.CombinedOutput(command)
+		ch <- resMsg{o, e}
+	}()
+	select {
+	case <-ctx.Done():
+		return "SSH command cancelled"
+	case <-time.After(time.Duration(timeoutSec) * time.Second):
+		return fmt.Sprintf("SSH command timed out after %ds", timeoutSec)
+	case res := <-ch:
+		txt := capBytes(string(res.out), MaxShellOut)
+		if res.err != nil {
+			return fmt.Sprintf("exit=%v\n%s", res.err, txt)
+		}
+		if strings.TrimSpace(txt) == "" {
+			return "(SSH exit 0, no output)"
+		}
+		return txt
+	}
+}
+
+func (r *Runner) browserMCP(ctx context.Context, cfg config.Config, server, toolName string, arguments any) string {
+	var url, tok string
+	switch strings.ToLower(strings.TrimSpace(server)) {
+	case "tubepilot":
+		url = cfg.TubePilotURL
+	case "titanium":
+		url = cfg.TitaniumURL
+		tok = ResolveTitaniumToken(cfg)
+	default:
+		return "error: server must be 'tubepilot' or 'titanium'"
+	}
+	if url == "" {
+		return "error: MCP URL not configured"
+	}
+
+	rpcBody := map[string]any{"jsonrpc": "2.0", "id": 1}
+	if strings.EqualFold(toolName, "list") || toolName == "" {
+		rpcBody["method"] = "tools/list"
+		rpcBody["params"] = map[string]any{}
+	} else {
+		if arguments == nil {
+			arguments = map[string]any{}
+		}
+		rpcBody["method"] = "tools/call"
+		rpcBody["params"] = map[string]any{
+			"name":      toolName,
+			"arguments": arguments,
+		}
+	}
+	raw, _ := json.Marshal(rpcBody)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Sprintf("error: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	c := &http.Client{Timeout: 25 * time.Second}
+	resp, err := c.Do(req)
+	if err != nil {
+		return fmt.Sprintf("MCP connection error (%s): %v", url, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	txt := string(body)
+	// Handle SSE wrapper from MCP Streamable HTTP if present
+	if strings.Contains(txt, "\ndata:") || strings.HasPrefix(txt, "data:") {
+		for _, line := range strings.Split(txt, "\n") {
+			if strings.HasPrefix(line, "data:") {
+				cand := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				if cand != "" {
+					txt = cand
+				}
+			}
+		}
+	}
+	return capBytes(txt, MaxWebBytes)
+}
+
+var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
+var scriptRe = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
+var styleRe = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
+var spaceRe = regexp.MustCompile(`[ \t\r\f\v]+`)
+var nlRe = regexp.MustCompile(`\n{3,}`)
+
+func webFetch(ctx context.Context, url string) string {
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		return "error: url must start with http:// or https://"
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return fmt.Sprintf("error: %v", err)
+	}
+	req.Header.Set("User-Agent", "BionicForge/1.0")
+	c := &http.Client{Timeout: 15 * time.Second}
+	resp, err := c.Do(req)
+	if err != nil {
+		return fmt.Sprintf("fetch error: %v", err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	txt := string(b)
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "html") {
+		txt = scriptRe.ReplaceAllString(txt, " ")
+		txt = styleRe.ReplaceAllString(txt, " ")
+		txt = htmlTagRe.ReplaceAllString(txt, "\n")
+		txt = spaceRe.ReplaceAllString(txt, " ")
+		txt = nlRe.ReplaceAllString(txt, "\n\n")
+	}
+	return fmt.Sprintf("HTTP %d\n%s", resp.StatusCode, capBytes(strings.TrimSpace(txt), MaxWebBytes))
+}
+
+func capBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	half := max / 2
+	return s[:half] + "\n\n... [truncated] ...\n\n" + s[len(s)-half:]
+}
+
+func strArg(m map[string]any, k string) string {
+	if v, ok := m[k].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func intArg(m map[string]any, k string, def int) int {
+	switch v := m[k].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	default:
+		return def
+	}
+}

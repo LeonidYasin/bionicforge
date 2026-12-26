@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">BionicForge</string>
+    <string name="notif_channel_name">BionicForge Engine</string>
+    <string name="notif_running">Локальный ARM64 Go-движок активен (127.0.0.1:8790)</string>
+</resources>

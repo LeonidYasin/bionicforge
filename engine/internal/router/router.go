@@ -1,0 +1,599 @@
+package router
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"bionicforge/internal/config"
+	"bionicforge/internal/memory"
+)
+
+type ModelInfo struct {
+	FullID        string `json:"full_id"`
+	ModelID       string `json:"model_id"`
+	Backend       string `json:"backend"` // pc | phone | cloud
+	Name          string `json:"name"`
+	ContextWindow int    `json:"context_window"`
+	Vision        bool   `json:"vision"`
+	Online        bool   `json:"online"`
+	Active        bool   `json:"active,omitempty"`
+}
+
+type ProbeReport struct {
+	PCOnline       bool        `json:"pc_online"`
+	PCActiveModel  string      `json:"pc_active_model,omitempty"`
+	PhoneOnline    bool        `json:"phone_online"`
+	EmbedOnline    bool        `json:"embed_online"`
+	CloudConfigured bool       `json:"cloud_configured"`
+	TubePilotOK    bool        `json:"tubepilot_ok"`
+	TitaniumOK     bool        `json:"titanium_ok"`
+	Models         []ModelInfo `json:"models"`
+}
+
+type Target struct {
+	Backend       string
+	BaseURL       string
+	APIKey        string
+	ModelID       string
+	ContextWindow int
+	MaxOutput     int
+	Vision        bool
+}
+
+type ChatRequest struct {
+	Model           string           `json:"model"`
+	Messages        []memory.Message `json:"messages"`
+	Tools           []any            `json:"tools,omitempty"`
+	MaxTokens       int              `json:"max_tokens,omitempty"`
+	Temperature     *float64         `json:"temperature,omitempty"`
+	PresencePenalty *float64         `json:"presence_penalty,omitempty"`
+	Stream          bool             `json:"stream"`
+}
+
+type Delta struct {
+	Content   string
+	Reasoning string
+}
+
+type StreamResult struct {
+	Content          string
+	ReasoningContent string
+	ToolCalls        []memory.ToolCall
+	PromptTokens     int
+	CompletionTokens int
+	FinishReason     string
+}
+
+func checkJSONGet(url string, timeout time.Duration) (int, []byte, error) {
+	c := &http.Client{Timeout: timeout}
+	resp, err := c.Get(url)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	return resp.StatusCode, b, nil
+}
+
+func checkMCPAlive(url string, token string) bool {
+	if strings.TrimSpace(url) == "" {
+		return false
+	}
+	payload := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+	req, err := http.NewRequest("POST", url, bytes.NewReader(payload))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	c := &http.Client{Timeout: 1200 * time.Millisecond}
+	resp, err := c.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func ProbeAll(cfg config.Config, titaniumToken string) ProbeReport {
+	rep := ProbeReport{
+		CloudConfigured: strings.TrimSpace(cfg.CloudBaseURL) != "" && strings.TrimSpace(cfg.CloudKey) != "",
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+
+	// 1. PC Router (:8080)
+	if strings.TrimSpace(cfg.PCBaseURL) != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			base := strings.TrimRight(cfg.PCBaseURL, "/")
+			code, body, err := checkJSONGet(base+"/models", 1500*time.Millisecond)
+			if err != nil || code != 200 {
+				return
+			}
+			var parsed struct {
+				ActiveModel string `json:"active_model"`
+				Data        []struct {
+					ID           string `json:"id"`
+					ContextLen   int    `json:"context_length"`
+					MaxModelLen  int    `json:"max_model_len"`
+					Active       bool   `json:"active"`
+					Architecture struct {
+						InputModalities []string `json:"input_modalities"`
+					} `json:"architecture"`
+					Meta struct {
+						NCtx        int    `json:"n_ctx"`
+						Description string `json:"description"`
+					} `json:"meta"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(body, &parsed) != nil {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			rep.PCOnline = true
+			rep.PCActiveModel = parsed.ActiveModel
+			for _, m := range parsed.Data {
+				ctx := m.ContextLen
+				if ctx == 0 {
+					ctx = m.MaxModelLen
+				}
+				if ctx == 0 {
+					ctx = m.Meta.NCtx
+				}
+				if ctx == 0 {
+					ctx = 32768
+				}
+				vis := false
+				for _, mod := range m.Architecture.InputModalities {
+					if mod == "image" {
+						vis = true
+					}
+				}
+				name := m.Meta.Description
+				if name == "" {
+					name = m.ID
+				}
+				rep.Models = append(rep.Models, ModelInfo{
+					FullID:        "pc/" + m.ID,
+					ModelID:       m.ID,
+					Backend:       "pc",
+					Name:          name,
+					ContextWindow: ctx,
+					Vision:        vis,
+					Online:        true,
+					Active:        m.Active || m.ID == parsed.ActiveModel,
+				})
+			}
+		}()
+	}
+
+	// 2. Phone EdgeBridge AI (127.0.0.1:8080/v1)
+	if strings.TrimSpace(cfg.PhoneBaseURL) != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			base := strings.TrimRight(cfg.PhoneBaseURL, "/")
+			// Avoid probing localhost:8080 if it happens to share exact same URL as PCBaseURL
+			code, body, err := checkJSONGet(base+"/models", 1200*time.Millisecond)
+			if err != nil || code != 200 {
+				return
+			}
+			var parsed struct {
+				Data []struct {
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(body, &parsed) != nil {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			rep.PhoneOnline = true
+			for _, m := range parsed.Data {
+				nm := m.Name
+				if nm == "" {
+					nm = m.ID
+				}
+				rep.Models = append(rep.Models, ModelInfo{
+					FullID:        "phone/" + m.ID,
+					ModelID:       m.ID,
+					Backend:       "phone",
+					Name:          nm + " (Phone Offline)",
+					ContextWindow: 8192,
+					Vision:        strings.Contains(strings.ToLower(m.ID), "gemma-4"),
+					Online:        true,
+				})
+			}
+		}()
+	}
+
+	// 3. Embeddings slot probe
+	if strings.TrimSpace(cfg.EmbedBaseURL) != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			root := strings.TrimSuffix(strings.TrimRight(cfg.EmbedBaseURL, "/"), "/v1")
+			code, body, err := checkJSONGet(root+"/health", 1000*time.Millisecond)
+			if err == nil && code == 200 && strings.Contains(string(body), "embedding") {
+				mu.Lock()
+				rep.EmbedOnline = true
+				mu.Unlock()
+			}
+		}()
+	}
+
+	// 4. TubePilot & Titanium MCP
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ok := checkMCPAlive(cfg.TubePilotURL, "")
+		mu.Lock()
+		rep.TubePilotOK = ok
+		mu.Unlock()
+	}()
+	go func() {
+		defer wg.Done()
+		ok := checkMCPAlive(cfg.TitaniumURL, titaniumToken)
+		mu.Lock()
+		rep.TitaniumOK = ok
+		mu.Unlock()
+	}()
+
+	wg.Wait()
+
+	if rep.CloudConfigured && strings.TrimSpace(cfg.CloudModel) != "" {
+		rep.Models = append(rep.Models, ModelInfo{
+			FullID:        "cloud/" + cfg.CloudModel,
+			ModelID:       cfg.CloudModel,
+			Backend:       "cloud",
+			Name:          cfg.CloudModel + " (Cloud)",
+			ContextWindow: 131072,
+			Vision:        true,
+			Online:        true,
+		})
+	}
+	return rep
+}
+
+func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImages bool) (Target, error) {
+	req := strings.TrimSpace(requested)
+	if req == "" {
+		req = strings.TrimSpace(cfg.ActiveModel)
+	}
+	if req == "" {
+		req = "auto"
+	}
+
+	findModel := func(fullOrID string) (ModelInfo, bool) {
+		for _, m := range rep.Models {
+			if m.FullID == fullOrID || m.ModelID == fullOrID {
+				return m, true
+			}
+		}
+		return ModelInfo{}, false
+	}
+
+	toTarget := func(m ModelInfo) Target {
+		t := Target{
+			Backend:       m.Backend,
+			ModelID:       m.ModelID,
+			ContextWindow: m.ContextWindow,
+			MaxOutput:     4096,
+			Vision:        m.Vision,
+		}
+		if t.ContextWindow >= 65536 {
+			t.MaxOutput = 8192
+		} else if t.ContextWindow <= 8192 {
+			t.MaxOutput = 2048
+		}
+		switch m.Backend {
+		case "pc":
+			t.BaseURL = strings.TrimRight(cfg.PCBaseURL, "/")
+			t.APIKey = cfg.PCKey
+		case "phone":
+			t.BaseURL = strings.TrimRight(cfg.PhoneBaseURL, "/")
+			t.APIKey = cfg.PhoneKey
+		case "cloud":
+			t.BaseURL = strings.TrimRight(cfg.CloudBaseURL, "/")
+			t.APIKey = cfg.CloudKey
+		}
+		return t
+	}
+
+	if req != "auto" {
+		if m, ok := findModel(req); ok {
+			return toTarget(m), nil
+		}
+		// Allow explicit prefix even if probe was skipped/stale
+		if strings.HasPrefix(req, "pc/") && cfg.PCBaseURL != "" {
+			return Target{Backend: "pc", BaseURL: strings.TrimRight(cfg.PCBaseURL, "/"), APIKey: cfg.PCKey, ModelID: strings.TrimPrefix(req, "pc/"), ContextWindow: 65536, MaxOutput: 4096, Vision: true}, nil
+		}
+		if strings.HasPrefix(req, "phone/") && cfg.PhoneBaseURL != "" {
+			return Target{Backend: "phone", BaseURL: strings.TrimRight(cfg.PhoneBaseURL, "/"), APIKey: cfg.PhoneKey, ModelID: strings.TrimPrefix(req, "phone/"), ContextWindow: 8192, MaxOutput: 2048}, nil
+		}
+		if strings.HasPrefix(req, "cloud/") && cfg.CloudBaseURL != "" {
+			return Target{Backend: "cloud", BaseURL: strings.TrimRight(cfg.CloudBaseURL, "/"), APIKey: cfg.CloudKey, ModelID: strings.TrimPrefix(req, "cloud/"), ContextWindow: 131072, MaxOutput: 8192, Vision: true}, nil
+		}
+	}
+
+	// Auto selection respecting RouteMode + image modality
+	if cfg.RouteMode != "phone" && cfg.RouteMode != "cloud" && rep.PCOnline {
+		if hasImages {
+			if m, ok := findModel("pc/Qwen3.5-9B"); ok {
+				return toTarget(m), nil
+			}
+		}
+		if m, ok := findModel("pc/inkling-2-mini-iq3_s"); ok {
+			return toTarget(m), nil
+		}
+		for _, m := range rep.Models {
+			if m.Backend == "pc" {
+				return toTarget(m), nil
+			}
+		}
+	}
+	if cfg.RouteMode != "cloud" && rep.PhoneOnline {
+		for _, m := range rep.Models {
+			if m.Backend == "phone" {
+				return toTarget(m), nil
+			}
+		}
+	}
+	if rep.CloudConfigured {
+		for _, m := range rep.Models {
+			if m.Backend == "cloud" {
+				return toTarget(m), nil
+			}
+		}
+	}
+	return Target{}, fmt.Errorf("no online LLM backend (PC %s, Phone %s)", cfg.PCBaseURL, cfg.PhoneBaseURL)
+}
+
+func StreamChat(ctx context.Context, t Target, req ChatRequest, onDelta func(Delta)) (StreamResult, error) {
+	req.Model = t.ModelID
+	if req.MaxTokens == 0 {
+		req.MaxTokens = t.MaxOutput
+	}
+	rawBody, err := json.Marshal(req)
+	if err != nil {
+		return StreamResult{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", t.BaseURL+"/chat/completions", bytes.NewReader(rawBody))
+	if err != nil {
+		return StreamResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if t.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+t.APIKey)
+	}
+
+	client := &http.Client{Timeout: 0}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return StreamResult{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return StreamResult{}, fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, t.ModelID, strings.TrimSpace(string(b)))
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !req.Stream || !strings.Contains(ct, "text/event-stream") {
+		return decodeNonStream(resp.Body, onDelta)
+	}
+	return decodeSSEStream(resp.Body, onDelta)
+}
+
+func decodeNonStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {
+	var parsed struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content          string            `json:"content"`
+				ReasoningContent string            `json:"reasoning_content"`
+				Reasoning        string            `json:"reasoning"`
+				ToolCalls        []memory.ToolCall `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.NewDecoder(r).Decode(&parsed); err != nil {
+		return StreamResult{}, err
+	}
+	var out StreamResult
+	if len(parsed.Choices) > 0 {
+		c := parsed.Choices[0]
+		out.FinishReason = c.FinishReason
+		out.ReasoningContent = firstNonEmpty(c.Message.ReasoningContent, c.Message.Reasoning)
+		out.Content, out.ReasoningContent = splitInlineThink(c.Message.Content, out.ReasoningContent)
+		out.ToolCalls = c.Message.ToolCalls
+		if onDelta != nil {
+			if out.ReasoningContent != "" {
+				onDelta(Delta{Reasoning: out.ReasoningContent})
+			}
+			if out.Content != "" {
+				onDelta(Delta{Content: out.Content})
+			}
+		}
+	}
+	out.PromptTokens = parsed.Usage.PromptTokens
+	out.CompletionTokens = parsed.Usage.CompletionTokens
+	return out, nil
+}
+
+func decodeSSEStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {
+	var out StreamResult
+	var contentBuf, reasonBuf strings.Builder
+	tcMap := make(map[int]*memory.ToolCall)
+	var tcOrder []int
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+	inThink := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Usage *struct {
+				PromptTokens     int `json:"prompt_tokens"`
+				CompletionTokens int `json:"completion_tokens"`
+			} `json:"usage"`
+			Choices []struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					ToolCalls        []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) != nil {
+			continue
+		}
+		if chunk.Usage != nil {
+			out.PromptTokens = chunk.Usage.PromptTokens
+			out.CompletionTokens = chunk.Usage.CompletionTokens
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		ch := chunk.Choices[0]
+		if ch.FinishReason != "" {
+			out.FinishReason = ch.FinishReason
+		}
+		rc := firstNonEmpty(ch.Delta.ReasoningContent, ch.Delta.Reasoning)
+		if rc != "" {
+			reasonBuf.WriteString(rc)
+			if onDelta != nil {
+				onDelta(Delta{Reasoning: rc})
+			}
+		}
+		if ch.Delta.Content != "" {
+			cTxt := ch.Delta.Content
+			// Handle inline <think>...</think> if upstream doesn't split reasoning_content
+			if strings.Contains(cTxt, "<think>") {
+				inThink = true
+				cTxt = strings.ReplaceAll(cTxt, "<think>", "")
+			}
+			if inThink {
+				if idx := strings.Index(cTxt, "</think>"); idx >= 0 {
+					rPart := cTxt[:idx]
+					cPart := cTxt[idx+len("</think>"):]
+					inThink = false
+					if rPart != "" {
+						reasonBuf.WriteString(rPart)
+						if onDelta != nil {
+							onDelta(Delta{Reasoning: rPart})
+						}
+					}
+					if cPart != "" {
+						contentBuf.WriteString(cPart)
+						if onDelta != nil {
+							onDelta(Delta{Content: cPart})
+						}
+					}
+				} else if cTxt != "" {
+					reasonBuf.WriteString(cTxt)
+					if onDelta != nil {
+						onDelta(Delta{Reasoning: cTxt})
+					}
+				}
+			} else if cTxt != "" {
+				contentBuf.WriteString(cTxt)
+				if onDelta != nil {
+					onDelta(Delta{Content: cTxt})
+				}
+			}
+		}
+		for _, tc := range ch.Delta.ToolCalls {
+			slot, ok := tcMap[tc.Index]
+			if !ok {
+				slot = &memory.ToolCall{Type: "function"}
+				tcMap[tc.Index] = slot
+				tcOrder = append(tcOrder, tc.Index)
+			}
+			if tc.ID != "" {
+				slot.ID = tc.ID
+			}
+			if tc.Type != "" {
+				slot.Type = tc.Type
+			}
+			if tc.Function.Name != "" {
+				slot.Function.Name += tc.Function.Name
+			}
+			if tc.Function.Arguments != "" {
+				slot.Function.Arguments += tc.Function.Arguments
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return out, err
+	}
+	out.Content = contentBuf.String()
+	out.ReasoningContent = reasonBuf.String()
+	for i, idx := range tcOrder {
+		tc := *tcMap[idx]
+		if tc.ID == "" {
+			tc.ID = fmt.Sprintf("call_%d_%d", time.Now().UnixNano(), i)
+		}
+		out.ToolCalls = append(out.ToolCalls, tc)
+	}
+	return out, nil
+}
+
+func splitInlineThink(content, existingReason string) (string, string) {
+	if existingReason != "" || !strings.Contains(content, "<think>") {
+		return content, existingReason
+	}
+	s := strings.Index(content, "<think>")
+	e := strings.Index(content, "</think>")
+	if s >= 0 && e > s {
+		r := strings.TrimSpace(content[s+7 : e])
+		c := strings.TrimSpace(content[:s] + content[e+8:])
+		return c, r
+	}
+	return content, existingReason
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}

@@ -1,0 +1,704 @@
+(() => {
+  const state = {
+    sessionId: localStorage.getItem('bf_session_id') || '',
+    sessions: [],
+    config: null,
+    status: null,
+    images: [],
+    streaming: false,
+    abortCtrl: null,
+    approvedCmds: {},
+    pendingUserText: '',
+    pendingImages: []
+  };
+
+  const els = {
+    drawer: document.getElementById('app-drawer'),
+    drawerScroll: document.querySelector('#app-drawer .Drawer-scroll'),
+    drawerBackdrop: document.querySelector('.Drawer-backdrop'),
+    btnDrawer: document.getElementById('btn-drawer'),
+    btnSysMenu: document.getElementById('btn-sysmenu'),
+    btnNewSession: document.getElementById('btn-new-session'),
+    btnCompact: document.getElementById('btn-compact'),
+    ctxMeter: document.getElementById('ctx-meter'),
+    modelSelect: document.getElementById('model-select'),
+    subtitle: document.getElementById('status-subtitle'),
+    pillPC: document.getElementById('pill-pc'),
+    pillPhone: document.getElementById('pill-phone'),
+    pillMCP: document.getElementById('pill-mcp'),
+    pillWS: document.getElementById('pill-ws'),
+    chatMain: document.getElementById('chat-main'),
+    emptyState: document.getElementById('empty-state'),
+    messages: document.getElementById('messages'),
+    sessionList: document.getElementById('session-list'),
+    chatForm: document.getElementById('chat-form'),
+    promptInput: document.getElementById('prompt-input'),
+    imageInput: document.getElementById('image-input'),
+    attStrip: document.getElementById('attachment-strip'),
+    btnSend: document.getElementById('btn-send'),
+    btnStop: document.getElementById('btn-stop'),
+    settingsForm: document.getElementById('settings-form'),
+    settingsMsg: document.getElementById('settings-msg'),
+    sshPubKey: document.getElementById('ssh-pubkey'),
+    knowledgeList: document.getElementById('knowledge-list'),
+    memoryAddForm: document.getElementById('memory-add-form')
+  };
+
+  // --- Dialog helpers (modern-web-guidance: closedBy fallback + returnValue reset) ---
+  function wireDialog(dlg) {
+    if (!dlg) return;
+    dlg.addEventListener('close', () => {
+      dlg.returnValue = '';
+    });
+    if (!('closedBy' in HTMLDialogElement.prototype) && dlg.getAttribute('closedby') === 'any') {
+      let downOnBackdrop = false;
+      dlg.addEventListener('pointerdown', (e) => {
+        downOnBackdrop = e.target === dlg;
+      });
+      dlg.addEventListener('pointerup', (e) => {
+        if (downOnBackdrop && e.target === dlg) dlg.close();
+        downOnBackdrop = false;
+      });
+    }
+  }
+  document.querySelectorAll('dialog').forEach(wireDialog);
+
+  function closeModal(id) {
+    const dlg = document.getElementById(id);
+    if (dlg && dlg.open) dlg.close();
+  }
+
+  function openModal(id) {
+    closeDrawer();
+    closeModal('dlg-sysmenu');
+    const dlg = document.getElementById(id);
+    if (!dlg) return;
+    if (id === 'dlg-settings') loadSettingsIntoForm();
+    if (id === 'dlg-memory') refreshKnowledge();
+    if (id === 'dlg-about') loadAbout();
+    if (id === 'dlg-readme') loadDocs('readme');
+    if (id === 'dlg-help') loadDocs('help');
+    if (!dlg.open) dlg.showModal();
+  }
+
+  // --- Slide-out Drawer with scroll-snap + fallback ---
+  function openDrawer() {
+    if (!els.drawer.open) {
+      els.drawer.showModal();
+      requestAnimationFrame(() => {
+        els.drawerScroll.scrollLeft = 0;
+      });
+    }
+  }
+
+  function closeDrawer() {
+    if (els.drawer.open) els.drawer.close();
+  }
+
+  if (els.drawerBackdrop && 'IntersectionObserver' in window) {
+    const io = new IntersectionObserver((entries) => {
+      for (const ent of entries) {
+        if (els.drawer.open && ent.intersectionRatio >= 0.92) {
+          closeDrawer();
+        }
+      }
+    }, { root: els.drawerScroll, threshold: [0.92] });
+    io.observe(els.drawerBackdrop);
+  }
+  els.drawerBackdrop?.addEventListener('click', closeDrawer);
+
+  els.btnDrawer?.addEventListener('click', openDrawer);
+  els.btnSysMenu?.addEventListener('click', () => openModal('dlg-sysmenu'));
+
+  document.addEventListener('click', (e) => {
+    const openBtn = e.target.closest('[data-open]');
+    if (openBtn) {
+      openModal(openBtn.dataset.open);
+      return;
+    }
+    const closeBtn = e.target.closest('[data-close-dialog]');
+    if (closeBtn) {
+      closeModal(closeBtn.dataset.closeDialog);
+    }
+  });
+
+  // --- API helpers ---
+  async function api(path, opts = {}) {
+    const res = await fetch(path, opts);
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(txt || `HTTP ${res.status}`);
+    }
+    return res.json();
+  }
+
+  function escapeHTML(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function renderRichText(raw) {
+    const parts = String(raw || '').split(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g);
+    let html = '';
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 3 === 0) {
+        let text = escapeHTML(parts[i]);
+        text = text.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+        html += text;
+      } else if (i % 3 === 2) {
+        const lang = escapeHTML(parts[i - 1] || 'code');
+        html += `<pre role="region" aria-label="Код (${lang})" tabindex="0"><code>${escapeHTML(parts[i])}</code></pre>`;
+      }
+    }
+    return html;
+  }
+
+  // --- Status & Models ---
+  async function refreshStatus() {
+    try {
+      const st = await api('/api/status');
+      state.status = st;
+      state.config = st.config;
+      const probe = st.probe || {};
+
+      els.pillPC.textContent = probe.pc_online
+        ? `PC: ${probe.pc_active_model || 'ON'}`
+        : 'PC: offline';
+      els.pillPC.className = `pill ${probe.pc_online ? 'ok' : ''}`;
+
+      els.pillPhone.textContent = probe.phone_online ? 'Phone: EdgeBridge ON' : 'Phone: offline';
+      els.pillPhone.className = `pill ${probe.phone_online ? 'ok' : ''}`;
+
+      const mcps = [];
+      if (probe.tubepilot_ok) mcps.push('TubePilot');
+      if (probe.titanium_ok) mcps.push('Titanium');
+      els.pillMCP.textContent = mcps.length ? `MCP: ${mcps.join('+')}` : 'MCP: offline';
+      els.pillMCP.className = `pill ${mcps.length ? 'ok' : ''}`;
+
+      const wsName = (st.config?.workspace_dir || '').split('/').filter(Boolean).pop() || '—';
+      els.pillWS.textContent = `WS: ${wsName}`;
+
+      els.subtitle.textContent = probe.pc_online
+        ? `GPU ПК (${probe.pc_active_model || 'ready'})`
+        : (probe.phone_online ? 'Локально на смартфоне' : 'Автороутинг ожидает узел');
+
+      const curVal = els.modelSelect.value || st.config?.active_model || 'auto';
+      const opts = ['<option value="auto">Auto Route (PC → Phone)</option>'];
+      for (const m of (probe.models || [])) {
+        const ctxK = Math.round((m.context_window || 8192) / 1024);
+        const vis = m.vision ? ' · Vision' : '';
+        const act = m.active ? ' ★' : '';
+        opts.push(`<option value="${escapeHTML(m.full_id)}">${escapeHTML(m.name)} (${ctxK}K${vis})${act}</option>`);
+      }
+      els.modelSelect.innerHTML = opts.join('');
+      if ([...els.modelSelect.options].some((o) => o.value === curVal)) {
+        els.modelSelect.value = curVal;
+      }
+    } catch (err) {
+      els.subtitle.textContent = `Ошибка связи: ${err.message}`;
+    }
+  }
+
+  // --- Sessions ---
+  async function refreshSessions() {
+    try {
+      const data = await api('/api/sessions');
+      state.sessions = data.sessions || [];
+      renderSessionList();
+      if (!state.sessionId && state.sessions.length > 0) {
+        await loadSession(state.sessions[0].id);
+      } else if (state.sessionId) {
+        await loadSession(state.sessionId);
+      }
+    } catch (_) {}
+  }
+
+  function renderSessionList() {
+    els.sessionList.innerHTML = '';
+    if (state.sessions.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'pill';
+      li.textContent = 'Нет сохранённых сессий';
+      els.sessionList.appendChild(li);
+      return;
+    }
+    for (const s of state.sessions) {
+      const li = document.createElement('li');
+      li.className = 'session-row';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `session-btn ${s.id === state.sessionId ? 'active' : ''}`;
+      btn.textContent = s.title || s.id;
+      btn.onclick = async () => {
+        await loadSession(s.id);
+        closeDrawer();
+      };
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'del-btn';
+      del.ariaLabel = 'Удалить сессию';
+      del.textContent = '✕';
+      del.onclick = async () => {
+        await api(`/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+        if (state.sessionId === s.id) {
+          state.sessionId = '';
+          localStorage.removeItem('bf_session_id');
+          els.messages.innerHTML = '';
+          els.emptyState.hidden = false;
+        }
+        await refreshSessions();
+      };
+      li.append(btn, del);
+      els.sessionList.appendChild(li);
+    }
+  }
+
+  async function loadSession(id) {
+    if (!id) return;
+    try {
+      const res = await api(`/api/sessions/${encodeURIComponent(id)}`);
+      const sess = res.session;
+      state.sessionId = sess.id;
+      localStorage.setItem('bf_session_id', sess.id);
+      renderSessionMessages(sess);
+      updateMeter(res.tokens || 0, res.window || 16384);
+      renderSessionList();
+    } catch (_) {
+      state.sessionId = '';
+      localStorage.removeItem('bf_session_id');
+    }
+  }
+
+  function updateMeter(tokens, windowSize) {
+    const win = windowSize || 16384;
+    const pct = Math.min(100, Math.round((tokens / win) * 100));
+    els.ctxMeter.textContent = `${pct}%`;
+    els.btnCompact.title = `Контекст: ~${tokens} / ${win} токенов (нажмите для сжатия)`;
+  }
+
+  function createAssistantCard() {
+    const card = document.createElement('article');
+    card.className = 'msg assistant';
+    card.innerHTML = `
+      <div class="msg-role"><span>BionicForge</span><span class="meta-label"></span></div>
+      <details class="trace-box" hidden><summary>Размышления</summary><pre class="reasoning-pre"></pre></details>
+      <div class="tools-wrap"></div>
+      <div class="msg-body"></div>
+    `;
+    return card;
+  }
+
+  function renderSessionMessages(sess) {
+    els.messages.innerHTML = '';
+    const msgs = sess?.messages || [];
+    els.emptyState.hidden = msgs.length > 0 || Boolean(sess?.summary);
+    if (sess?.summary) {
+      const sum = document.createElement('details');
+      sum.className = 'trace-box';
+      sum.innerHTML = `<summary>Сжатое резюме предыдущего диалога</summary><pre>${escapeHTML(sess.summary)}</pre>`;
+      els.messages.appendChild(sum);
+    }
+
+    let currentCard = null;
+    for (const m of msgs) {
+      if (m.role === 'user') {
+        currentCard = null;
+        appendUserMessage(m.content);
+      } else if (m.role === 'assistant') {
+        if (!currentCard) {
+          currentCard = createAssistantCard();
+          els.messages.appendChild(currentCard);
+        }
+        if (m.reasoning_content) {
+          const det = currentCard.querySelector('.trace-box');
+          det.hidden = false;
+          det.querySelector('.reasoning-pre').textContent += m.reasoning_content;
+        }
+        for (const tc of (m.tool_calls || [])) {
+          addToolEntry(currentCard, tc.function?.name || 'tool', tc.function?.arguments || '', '');
+        }
+        if (typeof m.content === 'string' && m.content) {
+          currentCard.querySelector('.msg-body').innerHTML = renderRichText(m.content);
+        }
+      } else if (m.role === 'tool' && currentCard) {
+        const lastPre = currentCard.querySelector('.tools-wrap details:last-child .tool-out');
+        if (lastPre) lastPre.textContent = m.content || '';
+      }
+    }
+    scrollBottom();
+  }
+
+  function appendUserMessage(content) {
+    els.emptyState.hidden = true;
+    const card = document.createElement('article');
+    card.className = 'msg user';
+    let text = '';
+    const imgs = [];
+    if (typeof content === 'string') {
+      text = content;
+    } else if (Array.isArray(content)) {
+      for (const p of content) {
+        if (p.type === 'text') text += p.text || '';
+        if (p.type === 'image_url' && p.image_url?.url) imgs.push(p.image_url.url);
+      }
+    }
+    card.innerHTML = `<div class="msg-role"><span>Вы</span></div>`;
+    if (imgs.length) {
+      const strip = document.createElement('div');
+      strip.className = 'msg-images';
+      for (const url of imgs) {
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = 'Вложенное изображение';
+        strip.appendChild(img);
+      }
+      card.appendChild(strip);
+    }
+    const body = document.createElement('div');
+    body.className = 'msg-body';
+    body.innerHTML = renderRichText(text);
+    card.appendChild(body);
+    els.messages.appendChild(card);
+    scrollBottom();
+  }
+
+  function addToolEntry(card, name, args, out) {
+    const det = document.createElement('details');
+    det.className = 'tool-box';
+    det.innerHTML = `<summary>Инструмент: ${escapeHTML(name)}</summary><pre class="tool-args">${escapeHTML(args)}</pre><pre class="tool-out">${escapeHTML(out || 'выполнение…')}</pre>`;
+    card.querySelector('.tools-wrap').appendChild(det);
+    return det;
+  }
+
+  function scrollBottom() {
+    els.chatMain.scrollTop = els.chatMain.scrollHeight;
+  }
+
+  // --- Image Attachment ---
+  els.imageInput?.addEventListener('change', async () => {
+    for (const file of els.imageInput.files || []) {
+      const dataUrl = await new Promise((resolve) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.readAsDataURL(file);
+      });
+      state.images.push(dataUrl);
+    }
+    els.imageInput.value = '';
+    renderAttachments();
+  });
+
+  function renderAttachments() {
+    els.attStrip.innerHTML = '';
+    els.attStrip.hidden = state.images.length === 0;
+    state.images.forEach((url, idx) => {
+      const chip = document.createElement('div');
+      chip.className = 'att-chip';
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = 'Превью';
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.textContent = '×';
+      rm.onclick = () => {
+        state.images.splice(idx, 1);
+        renderAttachments();
+      };
+      chip.append(img, rm);
+      els.attStrip.appendChild(chip);
+    });
+  }
+
+  // --- Send & SSE Stream ---
+  async function sendTurn(text, imagesOverride, skipUserRender = false) {
+    if (state.streaming) return;
+    const imgs = imagesOverride ?? [...state.images];
+    if (!text.trim() && imgs.length === 0) return;
+
+    state.pendingUserText = text;
+    state.pendingImages = imgs;
+    if (!skipUserRender) {
+      appendUserMessage(imgs.length ? [{ type: 'text', text }, ...imgs.map((u) => ({ type: 'image_url', image_url: { url: u } }))] : text);
+      els.promptInput.value = '';
+      els.promptInput.style.height = 'auto';
+      state.images = [];
+      renderAttachments();
+    }
+
+    state.streaming = true;
+    els.btnSend.hidden = true;
+    els.btnStop.hidden = false;
+    state.abortCtrl = new AbortController();
+
+    const card = createAssistantCard();
+    els.messages.appendChild(card);
+    const bodyEl = card.querySelector('.msg-body');
+    const metaEl = card.querySelector('.meta-label');
+    const traceDet = card.querySelector('.trace-box');
+    const tracePre = card.querySelector('.reasoning-pre');
+
+    let fullContent = '';
+    let activeToolDet = null;
+
+    try {
+      const resp = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: state.abortCtrl.signal,
+        body: JSON.stringify({
+          session_id: state.sessionId,
+          message: text,
+          images: imgs,
+          model: els.modelSelect.value,
+          approved_commands: state.approvedCmds
+        })
+      });
+      if (!resp.ok) throw new Error(await resp.text());
+
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          const rawEvent = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          for (const line of rawEvent.split('\n')) {
+            if (!line.startsWith('data: ')) continue;
+            const ev = JSON.parse(line.slice(6));
+            if (ev.session_id && ev.session_id !== state.sessionId) {
+              state.sessionId = ev.session_id;
+              localStorage.setItem('bf_session_id', ev.session_id);
+            }
+            if (ev.type === 'meta') {
+              metaEl.textContent = `${ev.backend || ''} · ${ev.model || ''}`;
+              updateMeter(ev.tokens || 0, ev.window || 16384);
+            } else if (ev.type === 'compacted') {
+              const info = document.createElement('div');
+              info.className = 'pill warn';
+              info.textContent = ev.text || 'Контекст сжат';
+              card.prepend(info);
+              updateMeter(ev.tokens || 0, ev.window || 16384);
+            } else if (ev.type === 'reasoning') {
+              traceDet.hidden = false;
+              tracePre.textContent += ev.text || '';
+            } else if (ev.type === 'content') {
+              fullContent += ev.text || '';
+              bodyEl.innerHTML = renderRichText(fullContent);
+              scrollBottom();
+            } else if (ev.type === 'tool_start') {
+              activeToolDet = addToolEntry(card, ev.tool, ev.args, 'выполнение…');
+              scrollBottom();
+            } else if (ev.type === 'tool_end') {
+              if (activeToolDet) {
+                activeToolDet.querySelector('.tool-out').textContent = ev.output || '';
+              }
+              activeToolDet = null;
+            } else if (ev.type === 'approval_required') {
+              openApprovalModal(ev.command);
+            } else if (ev.type === 'error') {
+              const errBox = document.createElement('div');
+              errBox.className = 'pill warn';
+              errBox.textContent = `Ошибка: ${ev.text}`;
+              card.appendChild(errBox);
+            } else if (ev.type === 'done') {
+              if (ev.tokens) updateMeter(ev.tokens, ev.window || 16384);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        bodyEl.textContent = `Ошибка: ${err.message}`;
+      }
+    } finally {
+      state.streaming = false;
+      els.btnSend.hidden = false;
+      els.btnStop.hidden = true;
+      state.abortCtrl = null;
+      refreshSessions();
+    }
+  }
+
+  function openApprovalModal(cmd) {
+    const dlg = document.getElementById('dlg-approve');
+    document.getElementById('approve-cmd').textContent = cmd;
+    const allow = document.getElementById('btn-allow-cmd');
+    const deny = document.getElementById('btn-deny-cmd');
+    allow.onclick = () => {
+      state.approvedCmds[cmd] = true;
+      dlg.close();
+      sendTurn(state.pendingUserText, state.pendingImages, true);
+    };
+    deny.onclick = () => dlg.close();
+    dlg.showModal();
+  }
+
+  els.chatForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendTurn(els.promptInput.value);
+  });
+
+  els.btnStop?.addEventListener('click', () => {
+    state.abortCtrl?.abort();
+  });
+
+  els.promptInput?.addEventListener('input', () => {
+    els.promptInput.style.height = 'auto';
+    els.promptInput.style.height = `${Math.min(140, els.promptInput.scrollHeight)}px`;
+  });
+
+  els.promptInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendTurn(els.promptInput.value);
+    }
+  });
+
+  document.querySelectorAll('.hint-btn').forEach((b) => {
+    b.addEventListener('click', () => sendTurn(b.dataset.prompt || ''));
+  });
+
+  els.btnNewSession?.addEventListener('click', () => {
+    state.sessionId = '';
+    localStorage.removeItem('bf_session_id');
+    els.messages.innerHTML = '';
+    els.emptyState.hidden = false;
+    updateMeter(0, 16384);
+    renderSessionList();
+    closeDrawer();
+  });
+
+  els.btnCompact?.addEventListener('click', async () => {
+    if (!state.sessionId) return;
+    const res = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/compact`, { method: 'POST' });
+    updateMeter(res.tokens || 0, res.window || 16384);
+    await loadSession(state.sessionId);
+  });
+
+  // --- Settings & SSH ---
+  async function loadSettingsIntoForm() {
+    const res = await api('/api/config');
+    const cfg = res.config || {};
+    for (const [k, v] of Object.entries(cfg)) {
+      const inp = els.settingsForm.elements.namedItem(k);
+      if (!inp) continue;
+      if (inp.type === 'checkbox') inp.checked = Boolean(v);
+      else inp.value = v ?? '';
+    }
+    els.sshPubKey.value = res.ssh_public_key || '';
+    els.settingsMsg.hidden = true;
+  }
+
+  els.settingsForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(els.settingsForm);
+    const payload = { ...state.config };
+    for (const [k, v] of fd.entries()) {
+      payload[k] = v;
+    }
+    payload.confirm_destructive = Boolean(els.settingsForm.elements.namedItem('confirm_destructive').checked);
+    await api('/api/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    els.settingsMsg.textContent = 'Настройки сохранены.';
+    els.settingsMsg.hidden = false;
+    await refreshStatus();
+  });
+
+  document.getElementById('btn-keygen')?.addEventListener('click', async () => {
+    const res = await api('/api/ssh/keygen', { method: 'POST' });
+    els.sshPubKey.value = res.public_key || '';
+    els.settingsMsg.textContent = 'Создана новая пара ключей Ed25519.';
+    els.settingsMsg.hidden = false;
+  });
+
+  document.getElementById('btn-copy-key')?.addEventListener('click', async () => {
+    if (!els.sshPubKey.value) return;
+    await navigator.clipboard?.writeText(els.sshPubKey.value);
+    els.settingsMsg.textContent = 'Публичный ключ скопирован в буфер.';
+    els.settingsMsg.hidden = false;
+  });
+
+  // --- Knowledge RAG Manager ---
+  async function refreshKnowledge() {
+    const data = await api('/api/knowledge');
+    els.knowledgeList.innerHTML = '';
+    const items = data.items || [];
+    if (!items.length) {
+      els.knowledgeList.innerHTML = '<li class="pill">Память пока пуста. Агент сохраняет сюда уроки автоматически через memory_save.</li>';
+      return;
+    }
+    for (const it of items) {
+      const li = document.createElement('li');
+      li.className = 'knowledge-item';
+      li.innerHTML = `
+        <div class="knowledge-head">
+          <strong>[${escapeHTML(it.kind)}] ${escapeHTML(it.title)}</strong>
+          <button type="button" class="del-btn" aria-label="Удалить запись">✕</button>
+        </div>
+        <div style="font-size:0.82rem;color:var(--fg-muted)">${escapeHTML(it.content)}</div>
+      `;
+      li.querySelector('.del-btn').onclick = async () => {
+        await api(`/api/knowledge?id=${encodeURIComponent(it.id)}`, { method: 'DELETE' });
+        await refreshKnowledge();
+      };
+      els.knowledgeList.appendChild(li);
+    }
+  }
+
+  els.memoryAddForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(els.memoryAddForm);
+    await api('/api/knowledge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: fd.get('kind'),
+        title: fd.get('title'),
+        content: fd.get('content'),
+        project: state.config?.workspace_dir || ''
+      })
+    });
+    els.memoryAddForm.reset();
+    await refreshKnowledge();
+  });
+
+  // --- About, README, Help ---
+  async function loadAbout() {
+    const a = await api('/api/about');
+    document.getElementById('about-body').innerHTML = `
+      <p><strong>${escapeHTML(a.app_name)}</strong> v${escapeHTML(a.version)} (code ${a.version_code}, ${escapeHTML(a.build_variant)})</p>
+      <p><strong>Package ID:</strong> <code>${escapeHTML(a.package_id)}</code></p>
+      <p><strong>Назначение:</strong> ${escapeHTML(a.purpose)}</p>
+      <h3>Источники данных и интеграции</h3>
+      <ul>${(a.data_sources || []).map((x) => `<li>${escapeHTML(x)}</li>`).join('')}</ul>
+      <h3>Разрешения Android</h3>
+      <ul>${(a.permissions || []).map((x) => `<li><code>${escapeHTML(x)}</code></li>`).join('')}</ul>
+      <h3>Живая диагностика узлов</h3>
+      <pre class="doc-pre" role="region" aria-label="Диагностика" tabindex="0">${escapeHTML(JSON.stringify(a.runtime_status, null, 2))}</pre>
+    `;
+  }
+
+  async function loadDocs(kind) {
+    const d = await api('/api/docs');
+    if (kind === 'readme') {
+      document.getElementById('readme-body').textContent = d.readme || '';
+    } else {
+      document.getElementById('help-body').innerHTML = d.help_html || '';
+    }
+  }
+
+  // Boot
+  refreshStatus();
+  refreshSessions();
+  setInterval(refreshStatus, 15000);
+})();
