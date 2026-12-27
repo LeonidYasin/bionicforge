@@ -286,6 +286,12 @@ func RunTurnWithPrompt(
 			sess.Title = t
 		}
 	}
+	saveNow := func() {
+		if store != nil {
+			_ = store.SaveSession(*sess)
+		}
+	}
+	saveNow()
 
 	tiTok := tools.ResolveTitaniumToken(cfg)
 	rep := router.ProbeAll(cfg, tiTok)
@@ -296,6 +302,7 @@ func RunTurnWithPrompt(
 		return err
 	}
 	sess.Model = target.Backend + "/" + target.ModelID
+	saveNow()
 
 	emit(Event{
 		Type:    "meta",
@@ -387,6 +394,28 @@ func RunTurnWithPrompt(
 			Stream:          true,
 		}
 
+		persistStreamErr := func(partial router.StreamResult, streamErr error) {
+			txt := strings.TrimSpace(partial.Content)
+			reason := strings.TrimSpace(partial.ReasoningContent)
+			canceled := errors.Is(streamErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+			if canceled {
+				if txt != "" {
+					txt += "\n\n⏹ Остановлено пользователем."
+				} else {
+					txt = "⏹ Остановлено пользователем."
+				}
+			}
+			if txt != "" || reason != "" {
+				sess.Messages = append(sess.Messages, memory.Message{
+					Role:             "assistant",
+					Content:          txt,
+					ReasoningContent: reason,
+					Timestamp:        time.Now().Unix(),
+				})
+				saveNow()
+			}
+		}
+
 		res, err := router.StreamChat(ctx, target, req, func(d router.Delta) {
 			if d.Reasoning != "" {
 				emit(Event{Type: "reasoning", Text: d.Reasoning, Step: step})
@@ -396,6 +425,7 @@ func RunTurnWithPrompt(
 			}
 		})
 		if err != nil {
+			persistStreamErr(res, err)
 			emit(Event{Type: "error", Text: err.Error()})
 			return err
 		}
@@ -424,6 +454,7 @@ func RunTurnWithPrompt(
 				}
 			})
 			if err != nil {
+				persistStreamErr(res, err)
 				emit(Event{Type: "error", Text: err.Error()})
 				return err
 			}
@@ -486,6 +517,19 @@ func RunTurnWithPrompt(
 
 		watchdogTriggered := false
 		for i, tc := range res.ToolCalls {
+			if ctx.Err() != nil {
+				for _, rem := range res.ToolCalls[i:] {
+					sess.Messages = append(sess.Messages, memory.Message{
+						Role:       "tool",
+						ToolCallID: rem.ID,
+						Name:       rem.Function.Name,
+						Content:    "⏹ Выполнение прервано пользователем.",
+						Timestamp:  time.Now().Unix(),
+					})
+				}
+				saveNow()
+				return ctx.Err()
+			}
 			why := tools.ExtractWhy(tc.Function.Arguments)
 			if badMsg := validateToolArgs(tc.Function.Name, tc.Function.Arguments); badMsg != "" {
 				watchdogTriggered = true
@@ -499,6 +543,7 @@ func RunTurnWithPrompt(
 					Content:    badMsg,
 					Timestamp:  time.Now().Unix(),
 				})
+				saveNow()
 				stepTrace = append(stepTrace, stepTraceItem{Step: step, Tool: tc.Function.Name, Why: why, Out: badMsg, Err: true})
 				continue
 			}
@@ -515,6 +560,7 @@ func RunTurnWithPrompt(
 					Content:    msg,
 					Timestamp:  time.Now().Unix(),
 				})
+				saveNow()
 				stepTrace = append(stepTrace, stepTraceItem{Step: step, Tool: tc.Function.Name, Why: "sleep blocked", Out: msg, Err: true})
 				continue
 			}
@@ -568,9 +614,9 @@ func RunTurnWithPrompt(
 				Content:    out,
 				Timestamp:  time.Now().Unix(),
 			})
+			saveNow()
 			stepTrace = append(stepTrace, stepTraceItem{Step: step, Tool: tc.Function.Name, Why: why, Out: out, Err: isErr})
 		}
-		_ = store.SaveSession(*sess)
 
 		// Supervisor Thread (Critic / Watchdog) checks trajectory periodically or on anomalies
 		if cfg.SupervisorEnabled && (watchdogTriggered || consecutiveErrs >= 2 || (step-lastSupervisorStep >= 5 && len(stepTrace) >= 4)) {

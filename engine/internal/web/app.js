@@ -742,6 +742,17 @@
         for (const tc of (m.tool_calls || [])) {
           const name = tc.function?.name || 'tool';
           const rawArgs = tc.function?.arguments || '';
+          if (name === 'plan_steps') {
+            try {
+              const pObj = JSON.parse(rawArgs);
+              const planEl = currentCard.querySelector('.plan-list');
+              if (planEl && Array.isArray(pObj?.steps)) {
+                const pIcon = { done: '✓', in_progress: '⏳', failed: '✗', skipped: '↷', pending: '○' };
+                planEl.innerHTML = pObj.steps.map((s) => `<li class="plan-item ${escapeHTML(s.status || 'pending')}"><span>${pIcon[s.status] || '○'}</span><span>${escapeHTML(s.title)}</span></li>`).join('');
+                planEl.hidden = pObj.steps.length === 0;
+              }
+            } catch (_) {}
+          }
           currentCard._toolSeq = (currentCard._toolSeq || 0) + 1;
           const desc = describeToolStep(name, '', rawArgs);
           const det = addToolEntry(currentCard, name, rawArgs, '⏸ не завершён (сессия прервана)', timeline, currentCard._toolSeq, desc);
@@ -750,13 +761,18 @@
           det.dataset.toolName = name;
           det.dataset.toolDesc = desc;
         }
+      } else if (m.role === 'system' && currentCard && typeof m.content === 'string' && m.content.startsWith('[Supervisor Thread]')) {
+        const supBox = document.createElement('div');
+        supBox.className = 'supervisor-pill';
+        supBox.textContent = `🛡 Супервизор: ${m.content.replace(/^\[Supervisor Thread\]\s*/, '')}`;
+        currentCard.querySelector('.timeline')?.appendChild(supBox);
       } else if (m.role === 'tool' && currentCard) {
         const entry = m.tool_call_id ? toolMap.get(m.tool_call_id) : null;
         const det = entry?.det || currentCard.querySelector('.timeline details.tool-box:last-of-type');
         if (det) {
           const outText = m.content || '';
           det.querySelector('.tool-out').textContent = outText;
-          const isErr = /^(exit=|error:|SSH auth|SSH dial|Blocked by Watchdog|Error: invalid)/i.test(outText.trim());
+          const isErr = /^(exit=|error:|SSH auth|SSH dial|Blocked by Watchdog|Error: invalid|⏹ Выполнение прервано)/i.test(outText.trim());
           const desc = det.dataset.toolDesc || entry?.desc || det.dataset.toolName || 'шаг';
           updateToolSummary(det, isErr ? '✗' : '✓', desc, isErr ? 'err' : '');
           attachApkButtons(currentCard, timeline, outText);
@@ -778,7 +794,7 @@
       if (metaEl && !metaEl.textContent.includes('✓')) {
         metaEl.textContent = metaEl.textContent ? `${metaEl.textContent} · ✓` : '✓';
       }
-      if (typeof last.content === 'string' && last.content.includes('Достигнут лимит шагов')) {
+      if (typeof last.content === 'string' && (last.content.includes('Достигнут лимит шагов') || last.content.includes('⏹ Остановлено пользователем.'))) {
         addContinueButton(currentCard);
       }
     }

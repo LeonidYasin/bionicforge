@@ -681,13 +681,13 @@ func decodeSSEStream(r io.Reader, cancel func(), onDelta func(Delta)) (StreamRes
 			break
 		}
 	}
+	out.Content = sanitizeModelText(contentBuf.String())
+	out.ReasoningContent = reasonBuf.String()
 	if !out.RepetitionAborted {
 		if err := scanner.Err(); err != nil {
 			return out, err
 		}
 	}
-	out.Content = sanitizeModelText(contentBuf.String())
-	out.ReasoningContent = reasonBuf.String()
 	for i, idx := range tcOrder {
 		tc := *tcMap[idx]
 		if tc.ID == "" {

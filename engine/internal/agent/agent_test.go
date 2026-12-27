@@ -340,3 +340,74 @@ func TestParallelDelegateTasksExecuteConcurrently(t *testing.T) {
 		t.Fatalf("expected parallel delegate_task (<270ms for two 150ms calls), took %v", elapsed)
 	}
 }
+
+func TestInterruptedTurnSavesUserAndPartialContent(t *testing.T) {
+	dir := t.TempDir()
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","active_model":"test-model","data":[{"id":"test-model","context_length":16384}]}`))
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Проверяю контекст...\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Начинаю длинный ответ, \"}}]}\n\n"))
+			flusher.Flush()
+			// Wait until client aborts/cancels context
+			<-r.Context().Done()
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.PCBaseURL = srv.URL + "/v1"
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+
+	sess := &memory.Session{ID: "s_abort", Workspace: dir}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var seenPartial atomic.Bool
+	err = RunTurn(ctx, cfg, store, sess, "Сохрани историю при остановке", nil, "", map[string]bool{}, func(ev Event) {
+		if ev.Type == "content" && strings.Contains(ev.Text, "Начинаю длинный ответ") {
+			seenPartial.Store(true)
+			cancel()
+		}
+	})
+	if err == nil {
+		t.Fatal("expected context canceled error")
+	}
+	if !seenPartial.Load() {
+		t.Fatal("expected partial content delta before cancel")
+	}
+
+	reloaded, loadErr := store.LoadSession("s_abort")
+	if loadErr != nil {
+		t.Fatalf("expected interrupted session to exist on disk: %v", loadErr)
+	}
+	if len(reloaded.Messages) != 2 {
+		t.Fatalf("expected user + partial assistant saved on disk, got %d messages: %+v", len(reloaded.Messages), reloaded.Messages)
+	}
+	if reloaded.Messages[0].Role != "user" || !strings.Contains(reloaded.Messages[0].Content.(string), "Сохрани историю") {
+		t.Fatalf("unexpected user message saved: %+v", reloaded.Messages[0])
+	}
+	asst := reloaded.Messages[1]
+	txt, _ := asst.Content.(string)
+	if asst.Role != "assistant" || !strings.Contains(txt, "Начинаю длинный ответ") || !strings.Contains(txt, "Остановлено пользователем") {
+		t.Fatalf("unexpected partial assistant message saved: %+v", asst)
+	}
+	if !strings.Contains(asst.ReasoningContent, "Проверяю контекст") {
+		t.Fatalf("expected partial reasoning saved, got %q", asst.ReasoningContent)
+	}
+}
