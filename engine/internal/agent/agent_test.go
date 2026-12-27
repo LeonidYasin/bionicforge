@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -424,5 +426,36 @@ func TestSupervisorTriggersOnInterleavedBuildErrors(t *testing.T) {
 	summary := summarizeToolOutForSupervisor(trace[0].Out)
 	if !strings.Contains(summary, "What went wrong:") || !strings.Contains(summary, "Missing android-35") {
 		t.Fatalf("expected key Gradle cause extracted, got %q", summary)
+	}
+}
+
+func TestBuildSystemPromptIncludesHotPromptAndNoShizukuDiag(t *testing.T) {
+	ws := t.TempDir()
+	dataDir := t.TempDir()
+	hotDir := filepath.Join(ws, ".bionicforge")
+	if err := os.MkdirAll(hotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hotDir, "prompt.md"), []byte("HOT_WORKSPACE_RULE_ALPHA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "prompt_extra.md"), []byte("HOT_DATADIR_RULE_BETA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default(dataDir)
+	cfg.WorkspaceDir = ws
+	cfg.DataDir = dataDir
+	cfg.ExtraSystemPrompt = "UI_SETTINGS_RULE_GAMMA"
+
+	prompt := BuildSystemPrompt(cfg, nil, "hello", "")
+	for _, want := range []string{
+		"http://127.0.0.1:8790 WITHOUT needing Shizuku",
+		"HOT_WORKSPACE_RULE_ALPHA",
+		"HOT_DATADIR_RULE_BETA",
+		"UI_SETTINGS_RULE_GAMMA",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("expected %q in system prompt, got:\n%s", want, prompt)
+		}
 	}
 }

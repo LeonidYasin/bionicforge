@@ -92,8 +92,20 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/diag/snapshot", s.handleDiagSnapshot)
 
 	subFS, _ := fs.Sub(web.Assets, ".")
-	fileSrv := http.FileServer(http.FS(subFS))
-	s.mux.Handle("GET /", fileSrv)
+	embeddedSrv := http.FileServer(http.FS(subFS))
+	s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		cfg := s.getConfig()
+		if cfg.DataDir != "" {
+			ovDir := filepath.Join(cfg.DataDir, "web_override")
+			if st, err := os.Stat(filepath.Join(ovDir, "index.html")); err == nil && !st.IsDir() {
+				w.Header().Set("Cache-Control", "no-store")
+				http.FileServer(http.Dir(ovDir)).ServeHTTP(w, r)
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		embeddedSrv.ServeHTTP(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

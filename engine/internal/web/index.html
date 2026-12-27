@@ -202,6 +202,9 @@
       <label for="cfg-supervisor-model">Модель супервизора (опционально, по умолчанию активная)
         <input id="cfg-supervisor-model" type="text" name="supervisor_model" placeholder="оставьте пустым для автовыбора" autocorrect="off" autocapitalize="none" spellcheck="false">
       </label>
+      <label for="cfg-extra-prompt">Доп. правила промпта (применяются сразу без пересборки APK)
+        <textarea id="cfg-extra-prompt" name="extra_system_prompt" rows="2" placeholder="Дополнительные инструкции для агента..."></textarea>
+      </label>
       <div id="settings-msg" class="inline-note" hidden></div>
       <div class="modal-foot">
         <button type="button" class="chip-btn" data-close-dialog="dlg-settings">Отмена</button>

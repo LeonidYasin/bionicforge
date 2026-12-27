@@ -445,6 +445,28 @@ func ReadWorkspaceAgentsNote(ws string) string {
 	return ""
 }
 
+func ReadHotPromptExtras(ws, dataDir string) string {
+	var parts []string
+	seen := map[string]bool{}
+	for _, cand := range []string{
+		filepath.Join(ws, ".bionicforge", "prompt.md"),
+		filepath.Join(ws, "bionicforge", ".bionicforge", "prompt.md"),
+		filepath.Join(dataDir, "prompt_extra.md"),
+	} {
+		if cand == "" || seen[cand] {
+			continue
+		}
+		seen[cand] = true
+		if raw, err := os.ReadFile(cand); err == nil {
+			txt := strings.TrimSpace(string(raw))
+			if txt != "" {
+				parts = append(parts, capBytes(txt, 2400))
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 func (r *Runner) readSkill(ws, nameOrQuery string) string {
 	skills := DiscoverSkills(ws)
 	if len(skills) == 0 {

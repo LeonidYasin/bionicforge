@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -300,5 +302,47 @@ func TestSubagentAndPlanStepsSSE(t *testing.T) {
 	body := buf.String()
 	if !strings.Contains(body, `"type":"plan_steps"`) || !strings.Contains(body, "Subagent found main.go.") || !strings.Contains(body, `"type":"done"`) {
 		t.Fatalf("unexpected subagent/plan SSE output:\n%s", body)
+	}
+}
+
+func TestWebOverrideDirectoryServing(t *testing.T) {
+	dir := t.TempDir()
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrideDir := filepath.Join(dir, "web_override")
+	if err := os.MkdirAll(overrideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "<html><body>LIVE_WEB_OVERRIDE_ACTIVE</body></html>"
+	if err := os.WriteFile(filepath.Join(overrideDir, "index.html"), []byte(marker), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.DataDir = dir
+	cfg.PCBaseURL = ""
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+
+	srv := New(cfg, store, "test-debug")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET / failed: err=%v resp=%v", err, resp)
+	}
+	defer resp.Body.Close()
+	buf := new(bytes.Buffer)
+	_, _ = buf.ReadFrom(resp.Body)
+	if !strings.Contains(buf.String(), marker) {
+		t.Fatalf("expected web_override index.html served, got:\n%s", buf.String())
+	}
+	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("expected Cache-Control no-store header, got %q", cc)
 	}
 }

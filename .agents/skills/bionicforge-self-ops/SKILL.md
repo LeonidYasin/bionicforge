@@ -66,3 +66,27 @@ Before every APK build:
 
 - Sync any modified source files back from PC to `/storage/emulated/0/AntigravityWorkspace/bionicforge` (`pc_sync from_pc` or `git commit` + `git pull`) so Phone & GitHub stay updated and never diverge.
 - **CRITICAL self-install rule:** Installing an updated `com.bionicforge.agent` APK kills the running BionicForge app & Go engine mid-turn! Complete all edits, tests, source sync, and APK copy FIRST, present the Download path (which shows the inline `📦 Install` button in chat), and only run `android_install_apk` as the very last action if the user explicitly asked for silent auto-install via Shizuku.
+
+## 6. Self-Diagnostics WITHOUT Shizuku (`http://127.0.0.1:8790`)
+
+You do **NOT** need Shizuku (`uid=2000`), `screencap`, or `dumpsys` to inspect BionicForge's own UI, logs, screen, or chat sessions! Your own HTTP server is always reachable locally on `127.0.0.1:8790`:
+- **Full runtime snapshot (`ui_state`, active session, logs, nodes, version):**
+  `curl -s http://127.0.0.1:8790/api/diag/snapshot`
+- **Ring-buffer logs (`go`, `agent`, `tools`, `webview`, `kotlin`):**
+  `curl -s "http://127.0.0.1:8790/api/diag/logs?limit=150"`
+- **Live app screenshot (`PixelCopy` — works without Shizuku):**
+  `curl -s http://127.0.0.1:8790/api/diag/screen.png -o /storage/emulated/0/Documents/BionicForgeBackup/screen.png` -> then call `inspect_image` on that PNG path!
+- **All chats & reasoning history:**
+  `curl -s http://127.0.0.1:8790/api/sessions` and `/api/sessions/<id>`, or read files directly in `$HOME/bionicforge/sessions/*.json` and `/storage/emulated/0/Documents/BionicForgeBackup/sessions/*.json`.
+- **Installed version & SDK status:**
+  `curl -s http://127.0.0.1:8790/api/about`
+- Shizuku is strictly optional (only for *other* apps' `logcat`/`dumpsys` or silent background `pm install`; self-install works cleanly via the inline `📦 Install APK` / `FileProvider` button).
+
+## 7. Hot-Reload Without Rebuilding APK
+
+You do **NOT** need to recompile or reinstall the APK for prompt/skill/UI changes:
+- **Skills (`SKILL.md`) & `AGENTS.md`:** reloaded from disk on every turn automatically.
+- **Hot Prompt Rules:** edit `<workspace>/.bionicforge/prompt.md` (or `bionicforge/.bionicforge/prompt.md`) or **Extra System Prompt** in Settings UI — applies on the very next turn with zero rebuild.
+- **Hot WebView UI:** copy updated `index.html`, `app.js`, `style.css` into `$HOME/bionicforge/web_override/` and reload UI — Go immediately serves `web_override/` instead of embedded assets without touching the APK.
+- **Full APK rebuild needed ONLY when:** changing Go engine code (`engine/internal/*.go`), Kotlin (`app/src/...`), `AndroidManifest.xml`, or bundled assets/native `.so` (Android `targetSdk 35` SELinux blocks executing native binaries from app-writable `filesDir`).
+

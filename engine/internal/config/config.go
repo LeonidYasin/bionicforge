@@ -15,8 +15,8 @@ import (
 
 const (
 	AppName     = "BionicForge"
-	AppVersion  = "1.2.9"
-	VersionCode = 21
+	AppVersion  = "1.2.10"
+	VersionCode = 22
 	PackageID   = "com.bionicforge.agent"
 )
 
@@ -52,6 +52,7 @@ type Config struct {
 	ExtraPath          string      `json:"extra_path"`
 	MaxAgentSteps      int         `json:"max_agent_steps"`
 	ConfirmDestructive bool        `json:"confirm_destructive"`
+	ExtraSystemPrompt  string      `json:"extra_system_prompt,omitempty"`
 }
 
 func Default(dataDir string) Config {
