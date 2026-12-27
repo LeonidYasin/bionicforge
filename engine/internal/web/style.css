@@ -527,17 +527,41 @@
   .plan-item.failed { color: var(--err); }
   .plan-item.pending, .plan-item.skipped { color: var(--fg-muted); }
 
-  details.trace-box, details.tool-box {
+  details.trace-box, details.tool-history {
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 6px 8px;
     background: var(--bg);
-    font-size: 0.8rem;
+    font-size: 0.78rem;
   }
-  details.trace-box summary, details.tool-box summary {
+  .tool-history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-block-start: 6px;
+  }
+  details.tool-box {
+    border-inline-start: 2px solid var(--border);
+    padding: 3px 0 3px 8px;
+    background: transparent;
+    font-size: 0.78rem;
+  }
+  details.tool-box.running {
+    border-inline-start-color: var(--accent);
+  }
+  details.tool-box.err {
+    border-inline-start-color: var(--err);
+  }
+  details.trace-box summary, details.tool-history summary, details.tool-box summary {
     cursor: pointer;
     color: var(--fg-muted);
     font-weight: 500;
+  }
+  details.tool-box.running summary {
+    color: var(--accent);
+  }
+  details.tool-box.err summary {
+    color: var(--err);
   }
   details pre {
     margin: 6px 0 0;

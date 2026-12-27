@@ -453,21 +453,79 @@
   function summarizeToolArgs(name, rawArgs) {
     try {
       const obj = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
-      const val = obj?.command || obj?.path || obj?.url || obj?.pattern || obj?.query || obj?.tool || obj?.title || '';
+      const val = obj?.command || obj?.path || obj?.apk_path || obj?.local_path || obj?.url || obj?.pattern || obj?.query || obj?.task_id || obj?.role || obj?.action || obj?.question || obj?.tool || obj?.title || '';
       if (val) {
         const s = String(val).replace(/\s+/g, ' ').trim();
-        return s.length > 36 ? s.slice(0, 36) + '…' : s;
+        return s.length > 40 ? s.slice(0, 40) + '…' : s;
+      }
+      if (Array.isArray(obj?.steps)) {
+        return `${obj.steps.length} этапов`;
       }
     } catch (_) {}
     return '';
+  }
+
+  function formatToolArgsReadable(name, rawArgs) {
+    try {
+      const obj = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
+      if (obj && typeof obj === 'object') {
+        if (typeof obj.command === 'string' && obj.command.trim()) {
+          const meta = [];
+          if (obj.cwd) meta.push(`cwd=${obj.cwd}`);
+          if (obj.target) meta.push(`target=${obj.target}`);
+          return (meta.length ? `[${meta.join(', ')}]\n` : '') + obj.command;
+        }
+        return JSON.stringify(obj, null, 2);
+      }
+    } catch (_) {}
+    return String(rawArgs || '');
   }
 
   function updateToolSummary(det, icon, name, brief, cls) {
     if (!det) return;
     det.classList.remove('running', 'err');
     if (cls) det.classList.add(cls);
-    const label = brief ? `${icon} ${name}: ${brief}` : `${icon} ${name}`;
+    det.dataset.status = cls === 'err' ? 'err' : (cls === 'running' ? 'running' : 'ok');
+    const stepNo = det.dataset.stepNum ? `#${det.dataset.stepNum} · ` : '';
+    const label = brief ? `${stepNo}${icon} ${name}: ${brief}` : `${stepNo}${icon} ${name}`;
     det.querySelector('summary').textContent = label;
+  }
+
+  function compactToolTimeline(card) {
+    if (!card) return;
+    const histDet = card.querySelector('.tool-history');
+    const histList = card.querySelector('.tool-history-list');
+    const timeline = card.querySelector('.timeline');
+    if (!histDet || !histList || !timeline) return;
+
+    const liveTools = [...timeline.querySelectorAll(':scope > details.tool-box')];
+    const keepVisible = 4;
+    if (liveTools.length > keepVisible) {
+      const moveCount = liveTools.length - keepVisible;
+      for (let i = 0; i < moveCount; i++) {
+        const el = liveTools[i];
+        if (el.dataset.status === 'running') break;
+        el.open = false;
+        histList.appendChild(el);
+      }
+    }
+
+    const archived = [...histList.querySelectorAll('details.tool-box')];
+    if (archived.length > 0) {
+      let okCnt = 0;
+      let errCnt = 0;
+      for (const a of archived) {
+        if (a.dataset.status === 'err') errCnt++;
+        else okCnt++;
+      }
+      const firstNo = archived[0].dataset.stepNum || '1';
+      const lastNo = archived[archived.length - 1].dataset.stepNum || String(archived.length);
+      const stats = errCnt > 0 ? `✓ ${okCnt} · ✗ ${errCnt}` : `✓ ${okCnt}`;
+      histDet.querySelector('summary').textContent = `История шагов #${firstNo}–#${lastNo} (${stats})`;
+      histDet.hidden = false;
+    } else {
+      histDet.hidden = true;
+    }
   }
 
   function createAssistantCard() {
@@ -484,6 +542,7 @@
       </div>
       <details class="trace-box" hidden><summary>Размышления</summary><pre class="reasoning-pre"></pre></details>
       <ul class="plan-list" hidden></ul>
+      <details class="tool-history" hidden><summary></summary><div class="tool-history-list"></div></details>
       <div class="timeline"></div>
       <div class="tools-wrap"></div>
       <div class="msg-body"></div>
@@ -550,7 +609,8 @@
         for (const tc of (m.tool_calls || [])) {
           const name = tc.function?.name || 'tool';
           const rawArgs = tc.function?.arguments || '';
-          const det = addToolEntry(currentCard, name, rawArgs, '⏸ не завершён (сессия прервана)', timeline);
+          currentCard._toolSeq = (currentCard._toolSeq || 0) + 1;
+          const det = addToolEntry(currentCard, name, rawArgs, '⏸ не завершён (сессия прервана)', timeline, currentCard._toolSeq);
           updateToolSummary(det, '⏸', name, summarizeToolArgs(name, rawArgs), 'err');
           if (tc.id) toolMap.set(tc.id, { det, name, rawArgs });
           det.dataset.toolName = name;
@@ -566,9 +626,11 @@
           const tName = det.dataset.toolName || entry?.name || 'tool';
           const tBrief = det.dataset.toolBrief || '';
           updateToolSummary(det, isErr ? '✗' : '✓', tName, tBrief, isErr ? 'err' : '');
+          compactToolTimeline(currentCard);
         }
       }
     }
+    document.querySelectorAll('#messages .msg.assistant').forEach(compactToolTimeline);
 
     const last = msgs[msgs.length - 1];
     if (last && currentCard && (last.role === 'tool' || (last.role === 'assistant' && last.tool_calls && last.tool_calls.length > 0))) {
@@ -624,14 +686,19 @@
     scrollBottom();
   }
 
-  function addToolEntry(card, name, args, out, containerOverride) {
+  function addToolEntry(card, name, args, out, containerOverride, stepNo) {
     const det = document.createElement('details');
     det.className = 'tool-box';
+    card._toolSeq = (card._toolSeq || 0) + 1;
+    const seq = stepNo || card._toolSeq;
+    det.dataset.stepNum = String(seq);
     const brief = summarizeToolArgs(name, args);
     det.dataset.toolName = name;
     det.dataset.toolBrief = brief;
-    det.innerHTML = `<summary>${escapeHTML(brief ? `${name}: ${brief}` : name)}</summary><pre class="tool-args">${escapeHTML(args)}</pre><pre class="tool-out">${escapeHTML(out || 'выполнение…')}</pre>`;
+    const readableArgs = formatToolArgsReadable(name, args);
+    det.innerHTML = `<summary>${escapeHTML(brief ? `#${seq} · ${name}: ${brief}` : `#${seq} · ${name}`)}</summary><pre class="tool-args">${escapeHTML(readableArgs)}</pre><pre class="tool-out">${escapeHTML(out || 'выполнение…')}</pre>`;
     (containerOverride || card.querySelector('.timeline') || card.querySelector('.tools-wrap')).appendChild(det);
+    compactToolTimeline(card);
     return det;
   }
 
@@ -912,7 +979,7 @@
                 activeBody = null;
                 allContent += '\n\n';
               }
-              activeToolDet = addToolEntry(card, ev.tool, ev.args, 'выполнение…', timeline);
+              activeToolDet = addToolEntry(card, ev.tool, ev.args, 'выполнение…', timeline, currentStep);
               const brief = activeToolDet.dataset.toolBrief || '';
               updateToolSummary(activeToolDet, '⏳', ev.tool, brief, 'running');
               const lbl = `Шаг ${currentStep}: ${ev.tool}${brief ? ' · ' + brief : ''}…`;
@@ -926,6 +993,8 @@
                 updateToolSummary(activeToolDet, isErr ? '✗' : '✓', activeToolDet.dataset.toolName || ev.tool, activeToolDet.dataset.toolBrief || '', isErr ? 'err' : '');
               }
               activeToolDet = null;
+              compactToolTimeline(card);
+              if (ev.tokens) updateMeter(ev.tokens, ev.window || 16384);
               setTurnStatus(true, `Шаг ${currentStep} завершён — следующий шаг модели…`);
             } else if (ev.type === 'approval_required') {
               setTurnStatus(true, 'Ожидает подтверждения команды…');
