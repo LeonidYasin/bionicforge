@@ -188,12 +188,19 @@
       <div class="row-actions">
         <button type="button" id="btn-settings-shizuku" class="chip-btn">Разрешить Shizuku (uid=2000)</button>
       </div>
-      <label>Макс. шагов за ход (0 = адаптивно по прогрессу)
-        <input type="number" name="max_agent_steps" min="0" max="200" step="1">
+      <label for="cfg-max-steps">Макс. шагов за ход (0 = адаптивно по прогрессу)
+        <input id="cfg-max-steps" type="number" name="max_agent_steps" min="0" max="200" step="1" inputmode="numeric">
       </label>
-      <label class="checkbox-row">
-        <input type="checkbox" name="confirm_destructive">
+      <label class="checkbox-row" for="cfg-confirm-destructive">
+        <input id="cfg-confirm-destructive" type="checkbox" name="confirm_destructive">
         <span>Подтверждать опасные shell-команды перед запуском</span>
+      </label>
+      <label class="checkbox-row" for="cfg-supervisor-enabled">
+        <input id="cfg-supervisor-enabled" type="checkbox" name="supervisor_enabled">
+        <span>Двухнитевой контроль (Watchdog + LLM-супервизор хода задач)</span>
+      </label>
+      <label for="cfg-supervisor-model">Модель супервизора (опционально, по умолчанию активная)
+        <input id="cfg-supervisor-model" type="text" name="supervisor_model" placeholder="оставьте пустым для автовыбора" autocorrect="off" autocapitalize="none" spellcheck="false">
       </label>
       <div id="settings-msg" class="inline-note" hidden></div>
       <div class="modal-foot">

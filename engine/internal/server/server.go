@@ -83,6 +83,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/prompt/respond", s.handlePromptRespond)
 	s.mux.HandleFunc("GET /api/shizuku/status", s.handleShizukuStatus)
 	s.mux.HandleFunc("POST /api/shizuku/request", s.handleShizukuRequest)
+	s.mux.HandleFunc("POST /api/apk/install", s.handleApkInstall)
 	s.mux.HandleFunc("GET /api/diag/logs", s.handleDiagLogs)
 	s.mux.HandleFunc("POST /api/diag/log", s.handleDiagLogPost)
 	s.mux.HandleFunc("POST /api/diag/ui-state", s.handleDiagUIState)
@@ -135,6 +136,17 @@ func (s *Server) handleShizukuStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleShizukuRequest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tools.RequestShizukuPermission(r.Context()))
+}
+
+func (s *Server) handleApkInstall(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		APKPath string `json:"apk_path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "output": "invalid JSON"})
+		return
+	}
+	writeJSON(w, http.StatusOK, tools.InstallAPKDirect(r.Context(), body.APKPath))
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {

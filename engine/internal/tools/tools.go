@@ -74,8 +74,24 @@ type Runner struct {
 	ContextWindow int
 }
 
+func ExtractWhy(rawArgs string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(rawArgs), &m) == nil {
+		if w, ok := m["why"].(string); ok {
+			return strings.TrimSpace(w)
+		}
+	}
+	return ""
+}
+
 func Definitions() []any {
 	fn := func(name, desc string, props map[string]any, req []string) map[string]any {
+		if name != "plan_steps" {
+			props["why"] = map[string]any{
+				"type":        "string",
+				"description": "Short 3-6 word explanation of what this step does in user language",
+			}
+		}
 		return map[string]any{
 			"type": "function",
 			"function": map[string]any{

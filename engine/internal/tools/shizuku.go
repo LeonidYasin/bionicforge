@@ -121,6 +121,24 @@ func (r *Runner) androidShizuku(ctx context.Context, command string, timeoutSec 
 	return out
 }
 
+func InstallAPKDirect(ctx context.Context, apkPath string) map[string]any {
+	p := strings.TrimSpace(apkPath)
+	if p == "" {
+		return map[string]any{"ok": false, "output": "apk_path is required"}
+	}
+	raw, err := callShizukuBridge(ctx, "POST", "/shizuku/install", map[string]any{
+		"apk_path": p,
+	}, 125*time.Second)
+	if err != nil {
+		return map[string]any{"ok": false, "output": fmt.Sprintf("Bridge error: %v", err)}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{"ok": false, "output": string(raw)}
+	}
+	return out
+}
+
 func (r *Runner) androidInstallAPK(ctx context.Context, ws, rawPath string) string {
 	p := resolvePath(ws, rawPath)
 	if strings.TrimSpace(rawPath) == "" {
@@ -130,18 +148,22 @@ func (r *Runner) androidInstallAPK(ctx context.Context, ws, rawPath string) stri
 		"apk_path": p,
 	}, 125*time.Second)
 	if err != nil {
-		return fmt.Sprintf("Shizuku install error: %v", err)
+		return fmt.Sprintf("APK install bridge error: %v", err)
 	}
 	var res struct {
-		OK       bool   `json:"ok"`
-		ExitCode int    `json:"exit_code"`
-		Output   string `json:"output"`
+		OK             bool   `json:"ok"`
+		ExitCode       int    `json:"exit_code"`
+		IntentLaunched bool   `json:"intent_launched"`
+		Output         string `json:"output"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return string(raw)
 	}
 	if !res.OK {
 		return fmt.Sprintf("APK install failed (exit=%d): %s", res.ExitCode, strings.TrimSpace(res.Output))
+	}
+	if res.IntentLaunched {
+		return fmt.Sprintf("Opened system APK installer dialog (%s): %s", p, strings.TrimSpace(res.Output))
 	}
 	return fmt.Sprintf("Installed APK via Shizuku (%s): %s", p, strings.TrimSpace(res.Output))
 }

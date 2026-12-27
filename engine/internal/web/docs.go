@@ -27,11 +27,14 @@ BionicForge — автономное Android-приложение (com.bionicfor
    - Гибридный поиск (BM25 + триграммы кириллицы/латиницы + эмбеддинги /v1/embeddings).
    - download_file и extract_archive (.zip, .tar.gz, .tgz), встроенный SSH-клиент (pc_ssh), управление браузерами (browser_mcp).
    - Встроенная диагностика /api/diag/logs, /api/diag/snapshot, /api/diag/screen.png.
-6. **Полный доступ к Android (Shizuku uid=2000), фоновые задачи и субагенты (v1.2.0)**:
-   - Shizuku SDK прямо в приложении: android_install_apk (pm install -r) и android_shizuku (logcat, am start, dumpsys, Android/data).
+6. **Полный доступ к Android (Shizuku uid=2000), фоновые задачи и субагенты (v1.2.0+)**:
+   - Shizuku SDK прямо в приложении: android_install_apk (pm install -r или системный диалог FileProvider при отключённом Shizuku), а также кнопка быстрой установки APK прямо в чате.
    - Для больших репозиториев: repo_map (карта файлов и символов), find_files, git_tool (на телефоне и ПК), web_search, read_skill (подхват AGENTS.md и SKILL.md) и адаптивные лимиты контекста под 128K ПК-модели.
-   - Фоновые задачи на ПК и телефоне: pc_sync (SFTP обмен файлами с SHA-256), bg_start/bg_logs/bg_kill (долгий рендер аудио/видео/Gradle на ПК через detached WMI и на телефоне под WakeLock), schedule_task, delegate_task (изолированный субагент) и plan_steps (чек-лист этапов в чате).
+   - Фоновые задачи на ПК и телефоне: pc_sync (SFTP обмен файлами с SHA-256), bg_start/bg_logs/bg_kill (построчный сброс логов в реальном времени и защита от зависания на stdin), schedule_task, параллельный запуск delegate_task и plan_steps (чек-лист этапов в чате).
    - Поддержка произвольных пользовательских MCP-серверов (custom_mcp) в Настройках.
+7. **Двухнитевой контроль (Watchdog + Супервизор) и понятная лента шагов (v1.2.3)**:
+   - Каждый шаг инструмента в чате сопровождается понятным русским описанием (why + семантический переводчик параметров).
+   - Детерминированный Watchdog блокирует пустые sleep-циклы и битые JSON-аргументы до выполнения, а фоновая нить LLM-супервизора периодически проверяет трассу и корректирует застрявшие шаги.
 
 ## Системные пути на Android
 

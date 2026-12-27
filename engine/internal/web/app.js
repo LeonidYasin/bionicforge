@@ -450,19 +450,153 @@
     els.btnCompact.title = `Контекст: ~${tokens} / ${win} токенов (нажмите для сжатия)`;
   }
 
-  function summarizeToolArgs(name, rawArgs) {
+  function baseNameOf(p) {
+    const clean = String(p || '').replace(/[\\/]+$/, '');
+    const parts = clean.split(/[\\/]/);
+    return parts[parts.length - 1] || clean;
+  }
+
+  function clipBrief(s, max = 44) {
+    const t = String(s || '').replace(/\s+/g, ' ').trim();
+    return t.length > max ? t.slice(0, max) + '…' : t;
+  }
+
+  function describeToolStep(name, why, rawArgs) {
+    let obj = {};
     try {
-      const obj = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
-      const val = obj?.command || obj?.path || obj?.apk_path || obj?.local_path || obj?.url || obj?.pattern || obj?.query || obj?.task_id || obj?.role || obj?.action || obj?.question || obj?.tool || obj?.title || '';
-      if (val) {
-        const s = String(val).replace(/\s+/g, ' ').trim();
-        return s.length > 40 ? s.slice(0, 40) + '…' : s;
-      }
-      if (Array.isArray(obj?.steps)) {
-        return `${obj.steps.length} этапов`;
-      }
+      obj = (typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs) || {};
     } catch (_) {}
-    return '';
+    const explicitWhy = String(why || obj?.why || '').replace(/\s+/g, ' ').trim();
+    if (explicitWhy) return clipBrief(explicitWhy, 72);
+
+    const p = baseNameOf(obj?.path || obj?.apk_path || obj?.local_path || obj?.remote_path || obj?.project_dir || obj?.repo_dir || '');
+    switch (name) {
+      case 'pc_ssh': {
+        const c = clipBrief(obj?.command || '', 38);
+        return c ? `На ПК: ${c}` : 'Выполняю команду на ПК';
+      }
+      case 'run_shell': {
+        const c = clipBrief(obj?.command || '', 38);
+        return c ? `На телефоне: ${c}` : 'Выполняю команду на телефоне';
+      }
+      case 'read_file': {
+        const range = obj?.start_line ? ` (${obj.start_line}–${obj.end_line || '…'})` : '';
+        return `Читаю файл ${p || ''}${range}`.trim();
+      }
+      case 'write_file':
+        return `Записываю файл ${p || ''}`.trim();
+      case 'edit_file':
+        return `Редактирую файл ${p || ''}`.trim();
+      case 'list_dir':
+        return `Просмотр каталога ${p || '.'}`;
+      case 'find_files':
+        return `Поиск файлов: ${clipBrief(obj?.pattern || obj?.path || '*', 32)}`;
+      case 'grep_search':
+        return `Поиск по коду: «${clipBrief(obj?.pattern || '', 28)}»`;
+      case 'repo_map':
+        return `Карта структуры ${p || 'проекта'}`;
+      case 'pc_sync':
+        return `Обмен ПК↔Телефон (${obj?.direction || 'sync'}: ${p || 'файл'})`;
+      case 'bg_start': {
+        const tgt = obj?.target === 'pc' ? 'ПК' : 'телефон';
+        const nm = clipBrief(obj?.name || obj?.command || '', 30);
+        return `Фоновый запуск (${tgt}): ${nm}`;
+      }
+      case 'bg_logs':
+        return `Проверяю лог фоновой задачи ${obj?.task_id || ''}`.trim();
+      case 'bg_kill':
+        return `Останавливаю задачу ${obj?.task_id || ''}`.trim();
+      case 'plan_steps':
+        return `Обновляю план (${Array.isArray(obj?.steps) ? obj.steps.length : 0} этапов)`;
+      case 'delegate_task':
+        return `Субагент: ${clipBrief(obj?.role || 'подзадача', 34)}`;
+      case 'android_init_project':
+        return `Создаю Android-проект ${p || obj?.app_name || ''}`.trim();
+      case 'android_build_apk':
+        return `Собираю и подписываю APK (${p || 'проект'})`;
+      case 'android_install_apk':
+        return `Устанавливаю APK ${p || ''}`.trim();
+      case 'android_shizuku':
+        return `Shizuku ADB: ${clipBrief(obj?.command || '', 34)}`;
+      case 'git_tool':
+        return `Git: ${clipBrief(obj?.subcommand || obj?.command || 'статус', 34)}`;
+      case 'web_search':
+        return `Поиск в сети: «${clipBrief(obj?.query || '', 30)}»`;
+      case 'web_fetch':
+        return `Загрузка страницы ${clipBrief(obj?.url || '', 30)}`;
+      case 'download_file':
+        return `Скачивание ${p || clipBrief(obj?.url || '', 30)}`;
+      case 'extract_archive':
+        return `Распаковка архива ${p || ''}`.trim();
+      case 'read_skill':
+        return `Читаю навык ${obj?.name || p || ''}`.trim();
+      case 'memory_search':
+        return `Поиск в памяти: «${clipBrief(obj?.query || '', 28)}»`;
+      case 'memory_save':
+        return `Сохраняю урок: ${clipBrief(obj?.title || '', 30)}`;
+      case 'ask_user':
+        return `Запрос выбора: ${clipBrief(obj?.title || obj?.question || '', 30)}`;
+      case 'browser_mcp':
+        return `Браузер MCP (${obj?.server || ''} · ${obj?.tool || ''})`;
+      case 'schedule_task':
+        return `Планировщик (${obj?.action || 'задача'})`;
+      default: {
+        const val = obj?.command || obj?.path || obj?.url || obj?.query || obj?.title || '';
+        return val ? `${name}: ${clipBrief(val, 36)}` : name;
+      }
+    }
+  }
+
+  function extractApkPaths(text) {
+    const out = [];
+    const seen = new Set();
+    const re = /(\/(?:storage\/emulated\/0|sdcard|data\/user\/\d+|data\/data)\/[^\s"'`<>()\[\]]+\.apk)/gi;
+    let m;
+    while ((m = re.exec(String(text || ''))) !== null) {
+      const clean = m[1].replace(/[.,;:]+$/, '');
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+    return out;
+  }
+
+  function attachApkButtons(card, container, text) {
+    const paths = extractApkPaths(text);
+    if (!paths.length || !card || !container) return;
+    if (!card._apkSeen) card._apkSeen = new Set();
+    const newPaths = paths.filter((p) => !card._apkSeen.has(p));
+    if (!newPaths.length) return;
+    const row = document.createElement('div');
+    row.className = 'apk-install-row';
+    for (const apkPath of newPaths) {
+      card._apkSeen.add(apkPath);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip-btn primary apk-install-btn';
+      btn.textContent = `📦 Установить ${baseNameOf(apkPath)}`;
+      btn.title = apkPath;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        const orig = btn.textContent;
+        btn.textContent = `⏳ Установка ${baseNameOf(apkPath)}…`;
+        try {
+          const res = await api('/api/apk/install', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apk_path: apkPath })
+          });
+          btn.textContent = res.ok ? `✓ Запущено: ${baseNameOf(apkPath)}` : `✗ ${res.output || 'Ошибка'}`;
+        } catch (err) {
+          btn.textContent = `✗ ${err.message}`;
+        } finally {
+          setTimeout(() => { btn.disabled = false; if (!btn.textContent.startsWith('✓')) btn.textContent = orig; }, 3500);
+        }
+      };
+      row.appendChild(btn);
+    }
+    container.appendChild(row);
   }
 
   function formatToolArgsReadable(name, rawArgs) {
@@ -470,25 +604,24 @@
       const obj = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
       if (obj && typeof obj === 'object') {
         if (typeof obj.command === 'string' && obj.command.trim()) {
-          const meta = [];
+          const meta = [`tool=${name}`];
           if (obj.cwd) meta.push(`cwd=${obj.cwd}`);
           if (obj.target) meta.push(`target=${obj.target}`);
-          return (meta.length ? `[${meta.join(', ')}]\n` : '') + obj.command;
+          return `[${meta.join(', ')}]\n${obj.command}`;
         }
-        return JSON.stringify(obj, null, 2);
+        return `[tool=${name}]\n` + JSON.stringify(obj, null, 2);
       }
     } catch (_) {}
-    return String(rawArgs || '');
+    return `[tool=${name}]\n` + String(rawArgs || '');
   }
 
-  function updateToolSummary(det, icon, name, brief, cls) {
+  function updateToolSummary(det, icon, labelText, cls) {
     if (!det) return;
     det.classList.remove('running', 'err');
     if (cls) det.classList.add(cls);
     det.dataset.status = cls === 'err' ? 'err' : (cls === 'running' ? 'running' : 'ok');
     const stepNo = det.dataset.stepNum ? `#${det.dataset.stepNum} · ` : '';
-    const label = brief ? `${stepNo}${icon} ${name}: ${brief}` : `${stepNo}${icon} ${name}`;
-    det.querySelector('summary').textContent = label;
+    det.querySelector('summary').textContent = `${stepNo}${icon} ${labelText}`;
   }
 
   function compactToolTimeline(card) {
@@ -610,11 +743,12 @@
           const name = tc.function?.name || 'tool';
           const rawArgs = tc.function?.arguments || '';
           currentCard._toolSeq = (currentCard._toolSeq || 0) + 1;
-          const det = addToolEntry(currentCard, name, rawArgs, '⏸ не завершён (сессия прервана)', timeline, currentCard._toolSeq);
-          updateToolSummary(det, '⏸', name, summarizeToolArgs(name, rawArgs), 'err');
-          if (tc.id) toolMap.set(tc.id, { det, name, rawArgs });
+          const desc = describeToolStep(name, '', rawArgs);
+          const det = addToolEntry(currentCard, name, rawArgs, '⏸ не завершён (сессия прервана)', timeline, currentCard._toolSeq, desc);
+          updateToolSummary(det, '⏸', desc, 'err');
+          if (tc.id) toolMap.set(tc.id, { det, name, rawArgs, desc });
           det.dataset.toolName = name;
-          det.dataset.toolBrief = summarizeToolArgs(name, rawArgs);
+          det.dataset.toolDesc = desc;
         }
       } else if (m.role === 'tool' && currentCard) {
         const entry = m.tool_call_id ? toolMap.get(m.tool_call_id) : null;
@@ -622,10 +756,10 @@
         if (det) {
           const outText = m.content || '';
           det.querySelector('.tool-out').textContent = outText;
-          const isErr = /^(exit=|error:|SSH auth|SSH dial)/i.test(outText.trim());
-          const tName = det.dataset.toolName || entry?.name || 'tool';
-          const tBrief = det.dataset.toolBrief || '';
-          updateToolSummary(det, isErr ? '✗' : '✓', tName, tBrief, isErr ? 'err' : '');
+          const isErr = /^(exit=|error:|SSH auth|SSH dial|Blocked by Watchdog|Error: invalid)/i.test(outText.trim());
+          const desc = det.dataset.toolDesc || entry?.desc || det.dataset.toolName || 'шаг';
+          updateToolSummary(det, isErr ? '✗' : '✓', desc, isErr ? 'err' : '');
+          attachApkButtons(currentCard, timeline, outText);
           compactToolTimeline(currentCard);
         }
       }
@@ -686,17 +820,17 @@
     scrollBottom();
   }
 
-  function addToolEntry(card, name, args, out, containerOverride, stepNo) {
+  function addToolEntry(card, name, args, out, containerOverride, stepNo, explicitWhy) {
     const det = document.createElement('details');
     det.className = 'tool-box';
     card._toolSeq = (card._toolSeq || 0) + 1;
     const seq = stepNo || card._toolSeq;
     det.dataset.stepNum = String(seq);
-    const brief = summarizeToolArgs(name, args);
+    const desc = describeToolStep(name, explicitWhy, args);
     det.dataset.toolName = name;
-    det.dataset.toolBrief = brief;
+    det.dataset.toolDesc = desc;
     const readableArgs = formatToolArgsReadable(name, args);
-    det.innerHTML = `<summary>${escapeHTML(brief ? `#${seq} · ${name}: ${brief}` : `#${seq} · ${name}`)}</summary><pre class="tool-args">${escapeHTML(readableArgs)}</pre><pre class="tool-out">${escapeHTML(out || 'выполнение…')}</pre>`;
+    det.innerHTML = `<summary>${escapeHTML(`#${seq} · ${desc}`)}</summary><pre class="tool-args">${escapeHTML(readableArgs)}</pre><pre class="tool-out">${escapeHTML(out || 'выполнение…')}</pre>`;
     (containerOverride || card.querySelector('.timeline') || card.querySelector('.tools-wrap')).appendChild(det);
     compactToolTimeline(card);
     return det;
@@ -899,7 +1033,7 @@
     const tracePre = card.querySelector('.reasoning-pre');
     let stepContent = '';
     let allContent = '';
-    let activeToolDet = null;
+    const runningTools = [];
     let currentStep = 1;
 
     try {
@@ -979,23 +1113,34 @@
                 activeBody = null;
                 allContent += '\n\n';
               }
-              activeToolDet = addToolEntry(card, ev.tool, ev.args, 'выполнение…', timeline, currentStep);
-              const brief = activeToolDet.dataset.toolBrief || '';
-              updateToolSummary(activeToolDet, '⏳', ev.tool, brief, 'running');
-              const lbl = `Шаг ${currentStep}: ${ev.tool}${brief ? ' · ' + brief : ''}…`;
-              setTurnStatus(true, lbl);
+              const det = addToolEntry(card, ev.tool, ev.args, 'выполнение…', timeline, currentStep, ev.why);
+              runningTools.push(det);
+              const desc = det.dataset.toolDesc || ev.tool;
+              updateToolSummary(det, '⏳', desc, 'running');
+              setTurnStatus(true, `Шаг ${currentStep}: ${desc}…`);
               scrollFollow(card);
             } else if (ev.type === 'tool_end') {
-              if (activeToolDet) {
-                const outTxt = ev.output || '';
-                activeToolDet.querySelector('.tool-out').textContent = outTxt;
-                const isErr = /^(exit=|error:|SSH auth|SSH dial)/i.test(outTxt.trim());
-                updateToolSummary(activeToolDet, isErr ? '✗' : '✓', activeToolDet.dataset.toolName || ev.tool, activeToolDet.dataset.toolBrief || '', isErr ? 'err' : '');
+              let detIdx = runningTools.findIndex((d) => d.dataset.toolName === ev.tool);
+              if (detIdx < 0 && runningTools.length > 0) detIdx = 0;
+              const doneDet = detIdx >= 0 ? runningTools.splice(detIdx, 1)[0] : null;
+              const outTxt = ev.output || '';
+              if (doneDet) {
+                doneDet.querySelector('.tool-out').textContent = outTxt;
+                const isErr = /^(exit=|error:|SSH auth|SSH dial|Blocked by Watchdog|Error: invalid)/i.test(outTxt.trim());
+                const desc = doneDet.dataset.toolDesc || describeToolStep(ev.tool, ev.why, '');
+                updateToolSummary(doneDet, isErr ? '✗' : '✓', desc, isErr ? 'err' : '');
               }
-              activeToolDet = null;
+              attachApkButtons(card, timeline, outTxt);
               compactToolTimeline(card);
               if (ev.tokens) updateMeter(ev.tokens, ev.window || 16384);
-              setTurnStatus(true, `Шаг ${currentStep} завершён — следующий шаг модели…`);
+              setTurnStatus(true, `Шаг ${currentStep} завершён — следующий шаг…`);
+            } else if (ev.type === 'supervisor') {
+              const supBox = document.createElement('div');
+              supBox.className = 'supervisor-pill';
+              supBox.textContent = `🛡 Супервизор (шаг ${ev.step || currentStep}): ${ev.text || ''}`;
+              timeline.appendChild(supBox);
+              setTurnStatus(true, 'Супервизор скорректировал ход задачи…');
+              scrollFollow(card);
             } else if (ev.type === 'approval_required') {
               setTurnStatus(true, 'Ожидает подтверждения команды…');
               openApprovalModal(ev.command);
@@ -1185,7 +1330,7 @@
   });
 
   els.promptInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendTurn(els.promptInput.value);
     }
@@ -1252,6 +1397,7 @@
       payload.custom_mcp = [];
     }
     payload.confirm_destructive = Boolean(els.settingsForm.elements.namedItem('confirm_destructive').checked);
+    payload.supervisor_enabled = Boolean(els.settingsForm.elements.namedItem('supervisor_enabled').checked);
     payload.max_agent_steps = Math.max(0, parseInt(payload.max_agent_steps ?? '0', 10) || 0);
     await api('/api/config', {
       method: 'PUT',

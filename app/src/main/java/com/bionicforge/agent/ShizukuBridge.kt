@@ -12,9 +12,11 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -225,12 +227,9 @@ class ShizukuBridge(private val ctx: Context) {
     fun installApk(apkPath: String): String {
         val st = status()
         if (!st.optBoolean("available") || !st.optBoolean("granted")) {
-            return exec("pm install -r -t '$apkPath'", 120)
+            return installApkIntent(apkPath)
         }
-        val svc = awaitService() ?: return JSONObject().apply {
-            put("ok", false)
-            put("output", "Failed to bind Shizuku UserService.")
-        }.toString()
+        val svc = awaitService() ?: return installApkIntent(apkPath)
         return try {
             svc.installApk(apkPath)
         } catch (t: Throwable) {
@@ -238,6 +237,38 @@ class ShizukuBridge(private val ctx: Context) {
             JSONObject().apply {
                 put("ok", false)
                 put("output", "Shizuku install failed: ${t.message}")
+            }.toString()
+        }
+    }
+
+    fun installApkIntent(apkPath: String): String {
+        val clean = apkPath.trim()
+        val f = File(clean)
+        if (clean.isEmpty() || !f.exists() || !f.isFile) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("exit_code", 1)
+                put("output", "APK file not found: $clean")
+            }.toString()
+        }
+        return try {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(intent)
+            JSONObject().apply {
+                put("ok", true)
+                put("exit_code", 0)
+                put("intent_launched", true)
+                put("output", "Opened Android system APK installer for $clean")
+            }.toString()
+        } catch (t: Throwable) {
+            JSONObject().apply {
+                put("ok", false)
+                put("exit_code", 1)
+                put("output", "APK installer Intent failed: ${t.message}")
             }.toString()
         }
     }
@@ -359,6 +390,10 @@ class ShizukuBridge(private val ctx: Context) {
                 method == "POST" && path == "/shizuku/install" -> {
                     val j = JSONObject(bodyChars.ifBlank { "{}" })
                     installApk(j.optString("apk_path"))
+                }
+                method == "POST" && path == "/apk/install-intent" -> {
+                    val j = JSONObject(bodyChars.ifBlank { "{}" })
+                    installApkIntent(j.optString("apk_path"))
                 }
                 method == "POST" && path == "/notify" -> {
                     val j = JSONObject(bodyChars.ifBlank { "{}" })

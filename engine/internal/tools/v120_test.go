@@ -185,3 +185,35 @@ func TestLivePCSyncAndDetachedBg(t *testing.T) {
 		t.Fatalf("unexpected PC bg_logs: %s", bgLogs)
 	}
 }
+
+func TestExtractWhyAndSchemaHasWhy(t *testing.T) {
+	if got := ExtractWhy(`{"command":"ls","why":"Список файлов"}`); got != "Список файлов" {
+		t.Fatalf("unexpected ExtractWhy result: %q", got)
+	}
+	if got := ExtractWhy(`{broken`); got != "" {
+		t.Fatalf("expected empty ExtractWhy on invalid JSON, got %q", got)
+	}
+	defs := Definitions()
+	foundReadFile := false
+	for _, d := range defs {
+		dm, _ := d.(map[string]any)
+		fnObj, _ := dm["function"].(map[string]any)
+		name, _ := fnObj["name"].(string)
+		params, _ := fnObj["parameters"].(map[string]any)
+		props, _ := params["properties"].(map[string]any)
+		if name == "read_file" {
+			foundReadFile = true
+			if _, ok := props["why"]; !ok {
+				t.Fatal("expected optional why property in read_file schema")
+			}
+		}
+		if name == "plan_steps" {
+			if _, ok := props["why"]; ok {
+				t.Fatal("did not expect why property injected on plan_steps")
+			}
+		}
+	}
+	if !foundReadFile {
+		t.Fatal("read_file definition missing")
+	}
+}

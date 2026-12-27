@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -14,8 +15,8 @@ import (
 
 const (
 	AppName     = "BionicForge"
-	AppVersion  = "1.2.2"
-	VersionCode = 14
+	AppVersion  = "1.2.3"
+	VersionCode = 15
 	PackageID   = "com.bionicforge.agent"
 )
 
@@ -39,6 +40,8 @@ type Config struct {
 	CloudModel         string      `json:"cloud_model"`
 	RouteMode          string      `json:"route_mode"`   // auto | pc | phone | cloud
 	ActiveModel        string      `json:"active_model"` // auto | pc/<id> | phone/<id> | cloud/<id>
+	SupervisorEnabled  bool        `json:"supervisor_enabled"`
+	SupervisorModel    string      `json:"supervisor_model,omitempty"`
 	SSHHost            string      `json:"ssh_host"`
 	SSHUser            string      `json:"ssh_user"`
 	SSHKeyPath         string      `json:"ssh_key_path"`
@@ -76,6 +79,7 @@ func Default(dataDir string) Config {
 		EmbedBaseURL:       "http://127.0.0.1:8080/v1",
 		RouteMode:          "auto",
 		ActiveModel:        "auto",
+		SupervisorEnabled:  true,
 		SSHHost:            "192.168.0.50:22",
 		SSHUser:            "l",
 		SSHKeyPath:         filepath.Join(dataDir, "ssh_id_ed25519"),
@@ -102,6 +106,9 @@ func Load(dataDir string) (Config, error) {
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return cfg, err
+	}
+	if !bytes.Contains(raw, []byte(`"supervisor_enabled"`)) {
+		cfg.SupervisorEnabled = true
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = dataDir

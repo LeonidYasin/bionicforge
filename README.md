@@ -13,7 +13,8 @@
 - **Прямой SSH на ПК и управление браузерами (MCP)**:
   - Встроенный нативный Go Ed25519 SSH-клиент (`pc_ssh`) со встроенной генерацией и экспортом публичного ключа.
   - Прямой JSON-RPC клиент (`browser_mcp`) для **TubePilot TV (`127.0.0.1:8778/mcp`)** и **Titanium Browser (`127.0.0.1:8775/mcp`)**.
-- **Полный стек разработки на ПК и телефоне (v1.2.0)**: `repo_map`, `find_files`, `git_tool`, `web_search`, автозагрузка `AGENTS.md` и `SKILL.md` (`read_skill`), изолированные субагенты (`delegate_task`), живой чек-лист (`plan_steps`), передача файлов ПК ↔ Телефон (`pc_sync`), фоновые процессы (`bg_start`/`bg_logs`/`bg_kill`), расписание (`schedule_task`), встроенный оффлайн Java APK SDK (`android_init_project` + `android_build_apk`) и **Shizuku (`uid=2000`)** (`android_install_apk`, `android_shizuku`).
+- **Полный стек разработки на ПК и телефоне (v1.2.0–v1.2.3)**: `repo_map`, `find_files`, `git_tool`, `web_search`, автозагрузка `AGENTS.md` и `SKILL.md` (`read_skill`), параллельные субагенты (`delegate_task`), живой чек-лист (`plan_steps`), передача файлов ПК ↔ Телефон (`pc_sync`), фоновые процессы с потоковым логом (`bg_start`/`bg_logs`/`bg_kill`), расписание (`schedule_task`), встроенный оффлайн Java APK SDK (`android_init_project` + `android_build_apk`), **Shizuku (`uid=2000`) + кнопка `📦 Установить APK` через `FileProvider`**.
+- **Двухнитевой контроль (Watchdog + LLM-супервизор, v1.2.3)**: понятное описание каждого шага на русском (`why` + переводчик параметров), мгновенная блокировка циклов ожидания `sleep` и некорректных JSON-вызовов, и фоновая корректирующая нить супервизора.
 - **Подключаемые MCP-серверы**: TubePilot TV (`:8778`), Titanium (`:8775`) и произвольные `custom_mcp` из Настроек.
 
 ## Структура проекта
@@ -40,4 +41,4 @@ bash ./gradlew testDebugUnitTest assembleDebug \
   -Pandroid.aapt2FromMavenOverride="$PREFIX/bin/aapt2"
 ```
 
-Готовый APK: `app/build/outputs/apk/debug/bionicforge-v1.2.2-debug.apk`.
+Готовый APK: `app/build/outputs/apk/debug/bionicforge-v1.2.3-debug.apk`.

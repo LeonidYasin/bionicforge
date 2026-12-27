@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"bionicforge/internal/config"
 	"bionicforge/internal/memory"
@@ -178,5 +179,164 @@ func TestDynamicStepBudgetExtendsOnProgress(t *testing.T) {
 	}
 	if !strings.Contains(content.String(), "Completed after dynamic extension") {
 		t.Fatalf("expected turn to extend past MaxAgentSteps=4, got %q", content.String())
+	}
+}
+
+func TestWatchdogAndSupervisorCorrection(t *testing.T) {
+	dir := t.TempDir()
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mainStep atomic.Int32
+	var sawSupPrompt atomic.Bool
+	var sawSupInjection atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"object":"list","active_model":"test-model","data":[{"id":"test-model","context_length":16384}]}`))
+		case "/v1/chat/completions":
+			var req struct {
+				Messages []map[string]any `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			isSupCall := false
+			for _, m := range req.Messages {
+				if s, ok := m["content"].(string); ok {
+					if strings.Contains(s, "strict Supervisor watching an Executor") {
+						isSupCall = true
+						sawSupPrompt.Store(true)
+					}
+					if strings.Contains(s, "[Supervisor Thread]") && strings.Contains(s, "Switch to bg_logs") {
+						sawSupInjection.Store(true)
+					}
+				}
+			}
+			if isSupCall {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"CORRECT: Switch to bg_logs immediately instead of sleeping."}}]}`))
+				return
+			}
+			n := mainStep.Add(1)
+			switch n {
+			case 1:
+				// Malformed JSON + sleep call: Watchdog blocks both before execution and triggers supervisor!
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{broken_json"}},{"id":"c2","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"sleep 30\",\"why\":\"Wait 30s\"}"}}]}}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Corrected cleanly."}}]}`))
+			}
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.PCBaseURL = srv.URL + "/v1"
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+	cfg.SupervisorEnabled = true
+
+	sess := &memory.Session{ID: "s_sup", Workspace: dir}
+	var events []Event
+	err = RunTurn(context.Background(), cfg, store, sess, "Check build", nil, "", map[string]bool{}, func(ev Event) {
+		events = append(events, ev)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sawSupPrompt.Load() {
+		t.Fatal("expected supervisor monitor LLM call after watchdog trigger")
+	}
+	if !sawSupInjection.Load() {
+		t.Fatal("expected [Supervisor Thread] correction to be injected into subsequent main turn")
+	}
+	sawBlockedSleep := false
+	sawBlockedJSON := false
+	sawSupEvent := false
+	for _, ev := range events {
+		if ev.Type == "tool_end" && strings.Contains(ev.Output, "Blocked by Watchdog") {
+			sawBlockedSleep = true
+		}
+		if ev.Type == "tool_end" && strings.Contains(ev.Output, "malformed JSON arguments") {
+			sawBlockedJSON = true
+		}
+		if ev.Type == "supervisor" && strings.Contains(ev.Text, "Switch to bg_logs") {
+			sawSupEvent = true
+		}
+	}
+	if !sawBlockedSleep || !sawBlockedJSON || !sawSupEvent {
+		t.Fatalf("missing expected events: sleep=%v json=%v supEvent=%v", sawBlockedSleep, sawBlockedJSON, sawSupEvent)
+	}
+}
+
+func TestParallelDelegateTasksExecuteConcurrently(t *testing.T) {
+	dir := t.TempDir()
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mainCount atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"object":"list","active_model":"test-model","data":[{"id":"test-model","context_length":16384}]}`))
+		case "/v1/chat/completions":
+			var req struct {
+				Messages []map[string]any `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			isSub := false
+			for _, m := range req.Messages {
+				if s, ok := m["content"].(string); ok && strings.Contains(s, "isolated BionicForge subagent") {
+					isSub = true
+				}
+			}
+			if isSub {
+				time.Sleep(150 * time.Millisecond)
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Subagent OK"}}]}`))
+				return
+			}
+			if mainCount.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"d1","type":"function","function":{"name":"delegate_task","arguments":"{\"role\":\"Auditor 1\",\"prompt\":\"Inspect alpha\"}"}},{"id":"d2","type":"function","function":{"name":"delegate_task","arguments":"{\"role\":\"Auditor 2\",\"prompt\":\"Inspect beta\"}"}}]}}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Both subagents done."}}]}`))
+			}
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.PCBaseURL = srv.URL + "/v1"
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+	cfg.SupervisorEnabled = false
+
+	sess := &memory.Session{ID: "s_par", Workspace: dir}
+	start := time.Now()
+	var subOutputs int
+	err = RunTurn(context.Background(), cfg, store, sess, "Audit both modules", nil, "", map[string]bool{}, func(ev Event) {
+		if ev.Type == "tool_end" && strings.Contains(ev.Output, "Subagent OK") {
+			subOutputs++
+		}
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subOutputs != 2 {
+		t.Fatalf("expected 2 subagent outputs, got %d", subOutputs)
+	}
+	if elapsed >= 270*time.Millisecond {
+		t.Fatalf("expected parallel delegate_task (<270ms for two 150ms calls), took %v", elapsed)
 	}
 }

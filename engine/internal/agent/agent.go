@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"bionicforge/internal/config"
@@ -16,11 +17,12 @@ import (
 )
 
 type Event struct {
-	Type        string           `json:"type"` // meta | reasoning | content | tool_start | tool_end | compacted | approval_required | user_prompt | plan_steps | done | error
+	Type        string           `json:"type"` // meta | reasoning | content | tool_start | tool_end | compacted | approval_required | user_prompt | plan_steps | supervisor | done | error
 	Text        string           `json:"text,omitempty"`
 	Model       string           `json:"model,omitempty"`
 	Backend     string           `json:"backend,omitempty"`
 	Tool        string           `json:"tool,omitempty"`
+	Why         string           `json:"why,omitempty"`
 	Args        string           `json:"args,omitempty"`
 	Output      string           `json:"output,omitempty"`
 	Command     string           `json:"command,omitempty"`
@@ -88,7 +90,7 @@ func BuildSystemPrompt(cfg config.Config, store *memory.Store, userQuery, summar
 	fmt.Fprintf(&sb, "5. Save important discoveries/fixes via memory_save so future sessions avoid the same trap.\n")
 	fmt.Fprintf(&sb, "6. Built-in tools: repo_map & find_files for large repos; pc_ssh, pc_sync (SFTP Phone<->PC) & bg_start/bg_logs (detached PC/Phone tasks for audio/video/Gradle); android_init_project + android_build_apk (local Java APK); android_install_apk & android_shizuku (uid=2000 ADB OS access); web_search & browser_mcp; delegate_task (isolated subagent); plan_steps (UI checklist).\n")
 	fmt.Fprintf(&sb, "7. When you need user confirmation/choice (e.g. accepting licenses, choosing Yes/No, resolving interactive prompts), call ask_user so clickable buttons appear in the app UI instead of telling the user to type in a console.\n")
-	fmt.Fprintf(&sb, "8. For multi-step tasks (>=3 steps), first call plan_steps with 3-6 concise stages (in_progress/pending) and update it as stages complete. Never run empty sleep loops in run_shell; poll bg_logs cleanly or report status.\n")
+	fmt.Fprintf(&sb, "8. For multi-step tasks (>=3 steps), first call plan_steps with 3-6 concise stages (in_progress/pending) and update it as stages complete. Add optional \"why\" (3-6 Russian words) explaining each tool action. Never run sleep loops in run_shell; poll bg_logs cleanly or report status.\n")
 
 	if skills := tools.DiscoverSkills(cfg.WorkspaceDir); len(skills) > 0 {
 		var names []string
@@ -306,6 +308,7 @@ func RunTurnWithPrompt(
 	if bg == nil {
 		bg = tools.NewBgManager()
 	}
+	var currentPlan []tools.PlanStep
 	runner := &tools.Runner{
 		Cfg:           func() config.Config { return cfg },
 		Store:         store,
@@ -314,6 +317,7 @@ func RunTurnWithPrompt(
 		Bg:            bg,
 		ContextWindow: target.ContextWindow,
 		PlanFn: func(steps []tools.PlanStep) {
+			currentPlan = steps
 			emit(Event{Type: "plan_steps", Plan: steps})
 		},
 		DelegateFn: func(dCtx context.Context, role, prompt string) string {
@@ -334,7 +338,11 @@ func RunTurnWithPrompt(
 	}
 
 	var sigHistory []string
+	var stepTrace []stepTraceItem
 	loopNudges := 0
+	consecutiveErrs := 0
+	emptyBgStreak := 0
+	lastSupervisorStep := 0
 	toolDefs := tools.Definitions()
 
 	for step := 1; step <= softBudget; step++ {
@@ -451,9 +459,75 @@ func RunTurnWithPrompt(
 		sig := toolCallSig(res.ToolCalls)
 		sigHistory = append(sigHistory, sig)
 
+		// Execute batches of delegate_task calls concurrently when multiple subagents are requested at once
+		delegateOutputs := make([]string, len(res.ToolCalls))
+		delegateCount := 0
 		for _, tc := range res.ToolCalls {
-			emit(Event{Type: "tool_start", Tool: tc.Function.Name, Args: capStr(tc.Function.Arguments, 300), Step: step})
-			out, execErr := runner.Execute(ctx, tc.Function.Name, tc.Function.Arguments)
+			if tc.Function.Name == "delegate_task" && validateToolArgs(tc.Function.Name, tc.Function.Arguments) == "" {
+				delegateCount++
+			}
+		}
+		if delegateCount >= 2 {
+			var dwg sync.WaitGroup
+			for i, tc := range res.ToolCalls {
+				if tc.Function.Name == "delegate_task" && validateToolArgs(tc.Function.Name, tc.Function.Arguments) == "" {
+					why := tools.ExtractWhy(tc.Function.Arguments)
+					emit(Event{Type: "tool_start", Tool: tc.Function.Name, Why: why, Args: capStr(tc.Function.Arguments, 300), Step: step})
+					dwg.Add(1)
+					go func(idx int, call memory.ToolCall) {
+						defer dwg.Done()
+						out, _ := runner.Execute(ctx, call.Function.Name, call.Function.Arguments)
+						delegateOutputs[idx] = out
+					}(i, tc)
+				}
+			}
+			dwg.Wait()
+		}
+
+		watchdogTriggered := false
+		for i, tc := range res.ToolCalls {
+			why := tools.ExtractWhy(tc.Function.Arguments)
+			if badMsg := validateToolArgs(tc.Function.Name, tc.Function.Arguments); badMsg != "" {
+				watchdogTriggered = true
+				consecutiveErrs++
+				emit(Event{Type: "tool_start", Tool: tc.Function.Name, Why: "Проверка аргументов (Watchdog)", Args: capStr(tc.Function.Arguments, 300), Step: step})
+				emit(Event{Type: "tool_end", Tool: tc.Function.Name, Why: "Проверка аргументов (Watchdog)", Output: badMsg, Tokens: EstimateSessionTokens(sess), Window: target.ContextWindow, Step: step})
+				sess.Messages = append(sess.Messages, memory.Message{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Name:       tc.Function.Name,
+					Content:    badMsg,
+					Timestamp:  time.Now().Unix(),
+				})
+				stepTrace = append(stepTrace, stepTraceItem{Step: step, Tool: tc.Function.Name, Why: why, Out: badMsg, Err: true})
+				continue
+			}
+			if isSleep, sleepCmd := isSleepOnlyTool(tc.Function.Name, tc.Function.Arguments); isSleep {
+				watchdogTriggered = true
+				consecutiveErrs++
+				msg := fmt.Sprintf("Blocked by Watchdog (%s): do not waste steps sleeping. Use bg_logs once or ask_user/report status.", sleepCmd)
+				emit(Event{Type: "tool_start", Tool: tc.Function.Name, Why: "Предотвращено лишнее ожидание (sleep)", Args: capStr(tc.Function.Arguments, 300), Step: step})
+				emit(Event{Type: "tool_end", Tool: tc.Function.Name, Why: "Предотвращено лишнее ожидание (sleep)", Output: msg, Tokens: EstimateSessionTokens(sess), Window: target.ContextWindow, Step: step})
+				sess.Messages = append(sess.Messages, memory.Message{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Name:       tc.Function.Name,
+					Content:    msg,
+					Timestamp:  time.Now().Unix(),
+				})
+				stepTrace = append(stepTrace, stepTraceItem{Step: step, Tool: tc.Function.Name, Why: "sleep blocked", Out: msg, Err: true})
+				continue
+			}
+
+			var out string
+			var execErr error
+			if delegateCount >= 2 && tc.Function.Name == "delegate_task" {
+				out = delegateOutputs[i]
+			} else {
+				emit(Event{Type: "tool_start", Tool: tc.Function.Name, Why: why, Args: capStr(tc.Function.Arguments, 300), Step: step})
+				out, execErr = runner.Execute(ctx, tc.Function.Name, tc.Function.Arguments)
+			}
+
 			var appErr tools.ApprovalError
 			if errors.As(execErr, &appErr) {
 				sess.Messages = append(sess.Messages, memory.Message{
@@ -467,7 +541,26 @@ func RunTurnWithPrompt(
 				emit(Event{Type: "approval_required", Command: appErr.Command, Tool: tc.Function.Name, Step: step})
 				return nil
 			}
-			emit(Event{Type: "tool_end", Tool: tc.Function.Name, Output: capStr(out, 1200), Tokens: EstimateSessionTokens(sess), Window: target.ContextWindow, Step: step})
+
+			if tc.Function.Name == "bg_logs" && strings.Contains(out, "---LOG---") && strings.TrimSpace(strings.Split(out, "---LOG---")[1]) == "" {
+				emptyBgStreak++
+				if emptyBgStreak >= 2 {
+					watchdogTriggered = true
+					out += "\n[Watchdog Hint] bg_logs returned empty output twice. The background command may be blocked or failed early; stop polling blindly and inspect the log/script directly or ask_user."
+				}
+			} else if tc.Function.Name == "bg_logs" {
+				emptyBgStreak = 0
+			}
+
+			trimmedOut := strings.TrimSpace(out)
+			isErr := strings.HasPrefix(trimmedOut, "exit=") || strings.HasPrefix(trimmedOut, "error:") || strings.HasPrefix(trimmedOut, "SSH ")
+			if isErr {
+				consecutiveErrs++
+			} else {
+				consecutiveErrs = 0
+			}
+
+			emit(Event{Type: "tool_end", Tool: tc.Function.Name, Why: why, Output: capStr(out, 1200), Tokens: EstimateSessionTokens(sess), Window: target.ContextWindow, Step: step})
 			sess.Messages = append(sess.Messages, memory.Message{
 				Role:       "tool",
 				ToolCallID: tc.ID,
@@ -475,8 +568,26 @@ func RunTurnWithPrompt(
 				Content:    out,
 				Timestamp:  time.Now().Unix(),
 			})
+			stepTrace = append(stepTrace, stepTraceItem{Step: step, Tool: tc.Function.Name, Why: why, Out: out, Err: isErr})
 		}
 		_ = store.SaveSession(*sess)
+
+		// Supervisor Thread (Critic / Watchdog) checks trajectory periodically or on anomalies
+		if cfg.SupervisorEnabled && (watchdogTriggered || consecutiveErrs >= 2 || (step-lastSupervisorStep >= 5 && len(stepTrace) >= 4)) {
+			lastSupervisorStep = step
+			verdict, correction, ok := runSupervisorCheck(ctx, cfg, rep, target, userText, currentPlan, stepTrace)
+			if ok {
+				emit(Event{Type: "supervisor", Text: verdict, Step: step})
+				if correction != "" {
+					sess.Messages = append(sess.Messages, memory.Message{
+						Role:      "system",
+						Content:   "[Supervisor Thread] " + correction,
+						Timestamp: time.Now().Unix(),
+					})
+					_ = store.SaveSession(*sess)
+				}
+			}
+		}
 
 		// Dynamically extend budget when making real loop-free progress
 		if step == softBudget && softBudget < hardCeiling && loopNudges == 0 {

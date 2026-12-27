@@ -486,18 +486,23 @@ func (m *BgManager) Start(ctx context.Context, r *Runner, cfg config.Config, tar
 		b64Cmd := encodeB64(command)
 		psScript := fmt.Sprintf(
 			"$dir = Join-Path $env:LOCALAPPDATA 'bionicforge\\tasks'; New-Item -ItemType Directory -Force $dir | Out-Null; "+
-				"$id = '%s'; $ps1 = Join-Path $dir \"$id.ps1\"; $log = Join-Path $dir \"$id.log\"; $rc = Join-Path $dir \"$id.rc\"; $pf = Join-Path $dir \"$id.pid\"; "+
-				"Remove-Item $log,$rc,$pf -Force -ErrorAction SilentlyContinue; "+
+				"$id = '%s'; $ps1 = Join-Path $dir \"$id.ps1\"; $cmdPs1 = Join-Path $dir \"$id.cmd.ps1\"; $log = Join-Path $dir \"$id.log\"; $rc = Join-Path $dir \"$id.rc\"; $pf = Join-Path $dir \"$id.pid\"; "+
+				"Remove-Item $log,$rc,$pf,$cmdPs1 -Force -ErrorAction SilentlyContinue; "+
+				"$utf8 = New-Object System.Text.UTF8Encoding $false; "+
 				"$cwdText = '%s'; "+
-				"$body = \"`$PID | Set-Content -Path '$pf' -Encoding ASCII`r`n`$ErrorActionPreference='Continue'`r`n`$cmdText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))`r`nif('$cwdText' -ne ''){ Set-Location -LiteralPath '$cwdText' }`r`ntry { Invoke-Expression `$cmdText *>> '$log'; `$code = if(`$LASTEXITCODE -ne `$null){`$LASTEXITCODE}else{0} } catch { `$_ | Out-File -Append '$log'; `$code = 1 }`r`nSet-Content -Path '$rc' -Value `$code`r`nschtasks.exe /Delete /TN `\"$id`\" /F 2>`$null | Out-Null\"; "+
-				"Set-Content -Path $ps1 -Value $body -Encoding UTF8; "+
-				"$tr = \"powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$ps1`\"\"; "+
+				"$innerHeader = \"`$env:PYTHONUNBUFFERED='1'`r`n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding `$false`r`nif('%s' -ne ''){ Set-Location -LiteralPath '%s' }`r`n\"; "+
+				"[System.IO.File]::WriteAllText($cmdPs1, $innerHeader + [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s')), $utf8); "+
+				"$body = \"`$PID | Set-Content -Path '$pf' -Encoding ASCII`r`n`$ErrorActionPreference='Continue'`r`ntry { [Console]::SetIn([System.IO.StreamReader]::Null) } catch {}`r`n`$u = New-Object System.Text.UTF8Encoding `$false`r`ntry { & '$cmdPs1' *>&1 | ForEach-Object { [System.IO.File]::AppendAllText('$log', ([string]`$_ + `\"`r`n`\"), `$u) }; `$code = if(`$LASTEXITCODE -ne `$null){`$LASTEXITCODE}else{0} } catch { [System.IO.File]::AppendAllText('$log', ([string]`$_ + `\"`r`n`\"), `$u); `$code = 1 }`r`nSet-Content -Path '$rc' -Value `$code -Encoding ASCII`r`nschtasks.exe /Delete /TN `\"$id`\" /F 2>`$null | Out-Null\"; "+
+				"[System.IO.File]::WriteAllText($ps1, $body, $utf8); "+
+				"$tr = \"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$ps1`\"\"; "+
 				"schtasks.exe /Create /TN $id /TR $tr /SC ONCE /ST 00:00 /F | Out-Null; "+
 				"schtasks.exe /Run /TN $id | Out-Null; "+
 				"Start-Sleep -Milliseconds 600; "+
 				"$p = if(Test-Path $pf){ (Get-Content $pf -Raw).Trim() }else{ '0' }; "+
 				"Write-Output (\"PID:\" + $p + \" LOG:\" + $log + \" RC:\" + $rc)",
 			id,
+			strings.ReplaceAll(strings.TrimSpace(cwd), "'", "''"),
+			strings.ReplaceAll(strings.TrimSpace(cwd), "'", "''"),
 			strings.ReplaceAll(strings.TrimSpace(cwd), "'", "''"),
 			b64Cmd,
 		)
