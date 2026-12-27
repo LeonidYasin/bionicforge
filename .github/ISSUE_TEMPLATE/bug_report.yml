@@ -1,0 +1,23 @@
+name: Bug Report
+description: Report a bug in BionicForge
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: BionicForge Version
+      placeholder: "v1.2.5"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Please share steps and relevant entries from Nodes -> Diagnostics if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Device & Backend
+      placeholder: "Device / Android version / PC or Phone LLM model"

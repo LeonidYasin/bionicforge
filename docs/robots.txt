@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://leonidyasin.github.io/bionicforge/sitemap.xml

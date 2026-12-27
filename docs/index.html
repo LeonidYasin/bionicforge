@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BionicForge — Native ARM64 Android AI Coding Agent &amp; Local LLM Harness</title>
+  <meta name="description" content="Open-source ARM64 Android AI coding agent &amp; local LLM orchestrator powered by Go (libbionicforge.so) + Kotlin. Supports llama.cpp, PolyStrata, SSH/SFTP, Shizuku uid=2000, MCP browsers, and offline on-device APK builds.">
+  <meta name="keywords" content="BionicForge, Android AI coding agent, ARM64 Go harness, local LLM Android, llama.cpp client, Shizuku automation, offline Android APK builder, EdgeBridge AI, MCP client Android">
+  <link rel="canonical" href="https://leonidyasin.github.io/bionicforge/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="BionicForge — Native ARM64 Android AI Coding Agent">
+  <meta property="og:description" content="Self-hosted Go + Kotlin coding harness for Android: local/LAN LLMs, Dual-Thread Watchdog + Supervisor, Ed25519 SSH/SFTP, Shizuku uid=2000, and Offline APK SDK.">
+  <meta property="og:url" content="https://leonidyasin.github.io/bionicforge/">
+  <meta property="og:image" content="https://leonidyasin.github.io/bionicforge/main-ui.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "BionicForge",
+    "operatingSystem": "Android 8.0+",
+    "applicationCategory": "DeveloperApplication",
+    "softwareVersion": "1.2.5",
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://leonidyasin.github.io/bionicforge/",
+    "codeRepository": "https://github.com/LeonidYasin/bionicforge",
+    "downloadUrl": "https://github.com/LeonidYasin/bionicforge/releases/latest",
+    "author": {
+      "@type": "Person",
+      "name": "Leonid Yasin",
+      "url": "https://github.com/LeonidYasin"
+    }
+  }
+  </script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <nav class="nav-wrap" aria-label="Primary navigation">
+      <a class="brand" href="#top">BionicForge</a>
+      <ul class="nav-links">
+        <li><a href="#features">Features</a></li>
+        <li><a href="#architecture">Architecture</a></li>
+        <li><a href="#quickstart">Quick Start</a></li>
+        <li><a href="https://github.com/LeonidYasin/bionicforge/releases/latest">Download APK</a></li>
+        <li><a href="https://github.com/LeonidYasin/bionicforge">GitHub</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="top" class="page-main">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Open-Source · MIT · Android ARM64 (Go 1.26 + Kotlin)</p>
+        <h1>Native ARM64 AI Coding Agent &amp; Local LLM Harness</h1>
+        <p class="lead">
+          Run an autonomous developer agent directly on your Android phone. Route 128K context and Vision tasks to your LAN PC GPU (<code>llama.cpp</code> / <code>PolyStrata</code>) or on-device <code>EdgeBridge AI</code>, sync via SSH/SFTP, automate Android via Shizuku, and compile signed APKs offline without Termux.
+        </p>
+        <div class="cta-row">
+          <a class="btn primary" href="https://github.com/LeonidYasin/bionicforge/releases/latest">Download v1.2.5 APK</a>
+          <a class="btn" href="https://github.com/LeonidYasin/bionicforge">View Source on GitHub</a>
+        </div>
+      </div>
+      <figure class="hero-media">
+        <img
+          src="main-ui.png"
+          alt="BionicForge dark WebView interface running on Android ARM64 showing quick project inspection hints and live node status"
+          width="392"
+          height="785"
+          fetchpriority="high"
+        >
+        <figcaption>BionicForge ARM64 WebView UI connected to a LAN LLM node.</figcaption>
+      </figure>
+    </section>
+
+    <section id="features" class="section">
+      <h2>Core Capabilities</h2>
+      <div class="card-grid">
+        <article class="card">
+          <h3>Dual-Thread Watchdog &amp; Supervisor</h3>
+          <p>Deterministic Watchdog blocks idle sleep loops and malformed JSON calls before execution, while an independent LLM Supervisor checks trajectory and injects course corrections.</p>
+        </article>
+        <article class="card">
+          <h3>Offline Phone APK SDK</h3>
+          <p>Bundles native ARM64 <code>aapt</code>, <code>zipalign</code>, <code>ecj.jar</code>, <code>d8.jar</code>, and <code>apksigner.jar</code> running on Android ART (<code>dalvikvm64</code>) to build and sign Java APKs locally.</p>
+        </article>
+        <article class="card">
+          <h3>Phone ↔ PC SSH &amp; SFTP</h3>
+          <p>Built-in Ed25519 SSH client (<code>pc_ssh</code>), verified SFTP file sync (<code>pc_sync</code>), and detached Windows Task Scheduler background jobs with live UTF-8 log streaming.</p>
+        </article>
+        <article class="card">
+          <h3>Shizuku (uid=2000) &amp; FileProvider</h3>
+          <p>Executes <code>pm install</code>, <code>logcat</code>, and <code>am start</code> via Shizuku UserService, plus one-tap inline APK installation using Android <code>FileProvider</code> when Shizuku is off.</p>
+        </article>
+        <article class="card">
+          <h3>Hybrid RAG &amp; Bounded Context</h3>
+          <p>Combines BM25, Cyrillic/Latin character trigrams, and <code>/v1/embeddings</code> cosine similarity, with automatic 72% context compaction and Repetition Breaker.</p>
+        </article>
+        <article class="card">
+          <h3>MCP Browser Automation</h3>
+          <p>Controls TubePilot TV (<code>:8778/mcp</code>), Titanium Browser (<code>:8775/mcp</code>), and custom user-defined JSON-RPC MCP servers directly from the agent loop.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="architecture" class="section">
+      <h2>Build on ARM64 Android</h2>
+      <figure>
+        <figcaption id="build-cmd-caption">Native Go engine test + Android APK assembly commands:</figcaption>
+        <pre role="region" aria-labelledby="build-cmd-caption" tabindex="0"><code>cd engine
+GOOS=android GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=1 CC=aarch64-linux-android-clang go test -mod=vendor ./...
+bash build_android.sh
+cd .. &amp;&amp; ./gradlew testDebugUnitTest assembleDebug</code></pre>
+      </figure>
+    </section>
+
+    <section id="quickstart" class="section">
+      <h2>Documentation &amp; Links</h2>
+      <ul class="link-list">
+        <li><a href="https://github.com/LeonidYasin/bionicforge/blob/main/README.md">English Documentation (README.md)</a></li>
+        <li><a href="https://github.com/LeonidYasin/bionicforge/blob/main/README.ru.md">Русская документация (README.ru.md)</a></li>
+        <li><a href="https://github.com/LeonidYasin/bionicforge/blob/main/engine/README.md">Go Engine Architecture (engine/README.md)</a></li>
+        <li><a href="https://github.com/LeonidYasin/bionicforge/blob/main/LICENSE">MIT License</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>BionicForge v1.2.5 · MIT License · <a href="https://github.com/LeonidYasin">Leonid Yasin</a></p>
+  </footer>
+</body>
+</html>
