@@ -269,8 +269,14 @@
     return out.join('');
   }
 
+  function sanitizeRepeats(raw) {
+    return String(raw || '')
+      .replace(/<\|(?:message_model|content_invoke_tool_json|end_of_turn|start_of_turn)\|>[\s\S]*/g, '')
+      .replace(/(.{1,8}?)\1{14,}/g, (_, unit) => `${unit.repeat(4)}…[повтор сокращён]`);
+  }
+
   function renderRichText(raw) {
-    const parts = String(raw || '').split(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g);
+    const parts = sanitizeRepeats(raw).split(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g);
     let html = '';
     for (let i = 0; i < parts.length; i++) {
       if (i % 3 === 0) {

@@ -56,6 +56,7 @@ type ChatRequest struct {
 	MaxTokens       int              `json:"max_tokens,omitempty"`
 	Temperature     *float64         `json:"temperature,omitempty"`
 	PresencePenalty *float64         `json:"presence_penalty,omitempty"`
+	RepeatPenalty   *float64         `json:"repeat_penalty,omitempty"`
 	Stream          bool             `json:"stream"`
 }
 
@@ -65,12 +66,13 @@ type Delta struct {
 }
 
 type StreamResult struct {
-	Content          string
-	ReasoningContent string
-	ToolCalls        []memory.ToolCall
-	PromptTokens     int
-	CompletionTokens int
-	FinishReason     string
+	Content           string
+	ReasoningContent  string
+	ToolCalls         []memory.ToolCall
+	PromptTokens      int
+	CompletionTokens  int
+	FinishReason      string
+	RepetitionAborted bool
 }
 
 func checkJSONGet(url string, timeout time.Duration) (int, []byte, error) {
@@ -418,11 +420,17 @@ func StreamChat(ctx context.Context, t Target, req ChatRequest, onDelta func(Del
 	if req.MaxTokens == 0 {
 		req.MaxTokens = t.MaxOutput
 	}
+	if req.RepeatPenalty == nil && t.Backend != "cloud" {
+		rp := 1.12
+		req.RepeatPenalty = &rp
+	}
 	rawBody, err := json.Marshal(req)
 	if err != nil {
 		return StreamResult{}, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", t.BaseURL+"/chat/completions", bytes.NewReader(rawBody))
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	httpReq, err := http.NewRequestWithContext(streamCtx, "POST", t.BaseURL+"/chat/completions", bytes.NewReader(rawBody))
 	if err != nil {
 		return StreamResult{}, err
 	}
@@ -447,7 +455,7 @@ func StreamChat(ctx context.Context, t Target, req ChatRequest, onDelta func(Del
 	if !req.Stream || !strings.Contains(ct, "text/event-stream") {
 		return decodeNonStream(resp.Body, onDelta)
 	}
-	return decodeSSEStream(resp.Body, onDelta)
+	return decodeSSEStream(resp.Body, cancelStream, onDelta)
 }
 
 func decodeNonStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {
@@ -490,7 +498,45 @@ func decodeNonStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {
 	return out, nil
 }
 
-func decodeSSEStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {
+// detectRepetitionLoop checks whether the tail of generated text fell into a degenerate repeating token loop (e.g. "b0b0b0...").
+func detectRepetitionLoop(s string) bool {
+	if len(s) < 96 {
+		return false
+	}
+	tail := s[len(s)-96:]
+	for patLen := 1; patLen <= 12; patLen++ {
+		if patLen*6 > len(tail) {
+			break
+		}
+		pat := tail[len(tail)-patLen:]
+		reps := 1
+		pos := len(tail) - patLen
+		for pos >= patLen && tail[pos-patLen:pos] == pat {
+			reps++
+			pos -= patLen
+			if reps >= 16 || reps*patLen >= 64 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeModelText(s string) string {
+	for _, tok := range []string{"<|message_model|>", "<|content_invoke_tool_json|>", "<|end_of_turn|>", "<|start_of_turn|>"} {
+		if idx := strings.Index(s, tok); idx >= 0 {
+			// Keep only clean prose before raw leaked tool-invocation token
+			if tok == "<|message_model|>" || tok == "<|content_invoke_tool_json|>" {
+				s = strings.TrimSpace(s[:idx])
+			} else {
+				s = strings.ReplaceAll(s, tok, "")
+			}
+		}
+	}
+	return s
+}
+
+func decodeSSEStream(r io.Reader, cancel func(), onDelta func(Delta)) (StreamResult, error) {
 	var out StreamResult
 	var contentBuf, reasonBuf strings.Builder
 	tcMap := make(map[int]*memory.ToolCall)
@@ -552,6 +598,13 @@ func decodeSSEStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {
 			if onDelta != nil {
 				onDelta(Delta{Reasoning: rc})
 			}
+			if detectRepetitionLoop(reasonBuf.String()) {
+				out.RepetitionAborted = true
+				if cancel != nil {
+					cancel()
+				}
+				break
+			}
 		}
 		if ch.Delta.Content != "" {
 			cTxt := ch.Delta.Content
@@ -589,6 +642,13 @@ func decodeSSEStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {
 					onDelta(Delta{Content: cTxt})
 				}
 			}
+			if detectRepetitionLoop(contentBuf.String()) {
+				out.RepetitionAborted = true
+				if cancel != nil {
+					cancel()
+				}
+				break
+			}
 		}
 		for _, tc := range ch.Delta.ToolCalls {
 			slot, ok := tcMap[tc.Index]
@@ -608,13 +668,25 @@ func decodeSSEStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {
 			}
 			if tc.Function.Arguments != "" {
 				slot.Function.Arguments += tc.Function.Arguments
+				if detectRepetitionLoop(slot.Function.Arguments) {
+					out.RepetitionAborted = true
+					if cancel != nil {
+						cancel()
+					}
+					break
+				}
 			}
 		}
+		if out.RepetitionAborted {
+			break
+		}
 	}
-	if err := scanner.Err(); err != nil {
-		return out, err
+	if !out.RepetitionAborted {
+		if err := scanner.Err(); err != nil {
+			return out, err
+		}
 	}
-	out.Content = contentBuf.String()
+	out.Content = sanitizeModelText(contentBuf.String())
 	out.ReasoningContent = reasonBuf.String()
 	for i, idx := range tcOrder {
 		tc := *tcMap[idx]

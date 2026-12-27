@@ -40,4 +40,4 @@ bash ./gradlew testDebugUnitTest assembleDebug \
   -Pandroid.aapt2FromMavenOverride="$PREFIX/bin/aapt2"
 ```
 
-Готовый APK: `app/build/outputs/apk/debug/bionicforge-v1.2.0-debug.apk`.
+Готовый APK: `app/build/outputs/apk/debug/bionicforge-v1.2.1-debug.apk`.

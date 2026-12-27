@@ -119,8 +119,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 6px;
+    padding: 7px 8px;
     background: var(--bg-elev);
     border-block-end: 1px solid var(--border);
     flex-shrink: 0;
@@ -132,11 +132,12 @@
     gap: 6px;
     flex: 1;
     min-inline-size: 0;
+    margin-inline-end: 4px;
   }
   .topbar-right {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     flex-shrink: 0;
   }
 
@@ -145,10 +146,12 @@
     flex-direction: column;
     align-items: flex-start;
     min-inline-size: 0;
+    overflow: hidden;
   }
   .brand strong {
-    font-size: 0.94rem;
+    font-size: 0.88rem;
     line-height: 1.15;
+    white-space: nowrap;
   }
   .nodes-trigger {
     border: 0;
@@ -198,22 +201,22 @@
   }
 
   .compact-select {
-    max-inline-size: 126px;
-    block-size: 36px;
+    max-inline-size: 98px;
+    block-size: 34px;
+    padding-inline: 5px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-muted);
+    font-size: 0.76rem;
+  }
+
+  .chip-btn {
+    block-size: 34px;
     padding-inline: 8px;
     border-radius: 8px;
     border: 1px solid var(--border);
     background: var(--bg-muted);
-    font-size: 0.78rem;
-  }
-
-  .chip-btn {
-    block-size: 36px;
-    padding-inline: 10px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg-muted);
-    font-size: 0.82rem;
+    font-size: 0.8rem;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;

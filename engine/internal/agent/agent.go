@@ -390,6 +390,43 @@ func RunTurnWithPrompt(
 			emit(Event{Type: "error", Text: err.Error()})
 			return err
 		}
+		if res.RepetitionAborted {
+			emit(Event{Type: "content", Text: "\n\n[Повтор токенов прерван — повторная попытка с повышенным RepeatPenalty…]\n"})
+			rpVal, ppVal, tRetry := 1.20, 0.65, 0.45
+			retryMsgs := append(append([]memory.Message{}, msgs...), memory.Message{
+				Role:    "system",
+				Content: "[Repetition Guard] Previous output looped on repeated tokens. Do NOT fabricate hashes or repeat characters; emit concise valid JSON tool arguments or answer briefly.",
+			})
+			res, err = router.StreamChat(ctx, target, router.ChatRequest{
+				Model:           target.ModelID,
+				Messages:        retryMsgs,
+				Tools:           toolDefs,
+				MaxTokens:       target.MaxOutput,
+				Temperature:     &tRetry,
+				PresencePenalty: &ppVal,
+				RepeatPenalty:   &rpVal,
+				Stream:          true,
+			}, func(d router.Delta) {
+				if d.Reasoning != "" {
+					emit(Event{Type: "reasoning", Text: d.Reasoning, Step: step})
+				}
+				if d.Content != "" {
+					emit(Event{Type: "content", Text: d.Content, Step: step})
+				}
+			})
+			if err != nil {
+				emit(Event{Type: "error", Text: err.Error()})
+				return err
+			}
+			if res.RepetitionAborted {
+				msg := "⚠ Остановлено защитой от повтора токенов локальной модели (попробуйте более точную модель или переформулируйте шаг)."
+				sess.Messages = append(sess.Messages, memory.Message{Role: "assistant", Content: msg, Timestamp: time.Now().Unix()})
+				_ = store.SaveSession(*sess)
+				emit(Event{Type: "content", Text: msg})
+				emit(Event{Type: "done", Model: sess.Model, Tokens: EstimateSessionTokens(sess), Window: target.ContextWindow, Step: step})
+				return nil
+			}
+		}
 
 		assistantMsg := memory.Message{
 			Role:             "assistant",
