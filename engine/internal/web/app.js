@@ -7,6 +7,7 @@
     images: [],
     streaming: false,
     abortCtrl: null,
+    turnToken: 0,
     approvedCmds: {},
     pendingUserText: '',
     pendingImages: []
@@ -404,6 +405,7 @@
       btn.className = `session-btn ${s.id === state.sessionId ? 'active' : ''}`;
       btn.textContent = s.title || s.id;
       btn.onclick = async () => {
+        cancelActiveTurn();
         await loadSession(s.id);
         closeDrawer();
       };
@@ -413,13 +415,15 @@
       del.ariaLabel = 'Удалить сессию';
       del.textContent = '✕';
       del.onclick = async () => {
-        await api(`/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
         if (state.sessionId === s.id) {
+          cancelActiveTurn();
           state.sessionId = '';
           localStorage.removeItem('bf_session_id');
           els.messages.innerHTML = '';
           els.emptyState.hidden = false;
+          updateMeter(0, 16384);
         }
+        await api(`/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
         await refreshSessions();
       };
       li.append(btn, del);
@@ -1016,11 +1020,27 @@
     if (!turnTimerId) turnTimerId = setInterval(upd, 1000);
   }
 
+  function cancelActiveTurn() {
+    state.turnToken = (state.turnToken || 0) + 1;
+    if (state.abortCtrl) {
+      try { state.abortCtrl.abort(); } catch (_) {}
+      state.abortCtrl = null;
+    }
+    const upd = document.getElementById('dlg-user-prompt');
+    if (upd?.open) upd.close('replaced');
+    state.streaming = false;
+    turnStartedAt = 0;
+    setTurnStatus(false);
+    if (els.btnSend) els.btnSend.hidden = false;
+    if (els.btnStop) els.btnStop.hidden = true;
+  }
+
   async function sendTurn(text, imagesOverride, skipUserRender = false) {
     if (state.streaming) return;
     const imgs = imagesOverride ?? [...state.images];
     if (!text.trim() && imgs.length === 0) return;
 
+    const myTurnToken = ++state.turnToken;
     state.pendingUserText = text;
     state.pendingImages = imgs;
     if (!skipUserRender) {
@@ -1073,13 +1093,15 @@
 
       while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || myTurnToken !== state.turnToken) break;
         buf += dec.decode(value, { stream: true });
         let idx;
         while ((idx = buf.indexOf('\n\n')) >= 0) {
+          if (myTurnToken !== state.turnToken) break;
           const rawEvent = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
           for (const line of rawEvent.split('\n')) {
+            if (myTurnToken !== state.turnToken) break;
             if (!line.startsWith('data: ')) continue;
             const ev = JSON.parse(line.slice(6));
             if (ev.session_id && ev.session_id !== state.sessionId) {
@@ -1188,7 +1210,9 @@
         }
       }
     } catch (err) {
-      if (err.name === 'AbortError') {
+      if (myTurnToken !== state.turnToken) {
+        // Superseded by New Chat or session switch; keep old stream isolated
+      } else if (err.name === 'AbortError') {
         const stopBox = document.createElement('div');
         stopBox.className = 'pill warn';
         stopBox.textContent = '⏹ Остановлено пользователем.';
@@ -1199,18 +1223,22 @@
         sendDiagLog('error', `chat stream error: ${err.message}`);
       }
     } finally {
-      const upd = document.getElementById('dlg-user-prompt');
-      if (upd?.open) upd.close('replaced');
-      state.streaming = false;
-      turnStartedAt = 0;
-      setTurnStatus(false);
-      els.btnSend.hidden = false;
-      els.btnStop.hidden = true;
-      state.abortCtrl = null;
-      await refreshSessionListOnly();
-      updateScrollFab();
-      pushUIState();
-      window.BionicAndroid?.captureSnapshot?.('after_turn');
+      if (myTurnToken === state.turnToken) {
+        const upd = document.getElementById('dlg-user-prompt');
+        if (upd?.open) upd.close('replaced');
+        state.streaming = false;
+        turnStartedAt = 0;
+        setTurnStatus(false);
+        els.btnSend.hidden = false;
+        els.btnStop.hidden = true;
+        state.abortCtrl = null;
+        await refreshSessionListOnly();
+        updateScrollFab();
+        pushUIState();
+        window.BionicAndroid?.captureSnapshot?.('after_turn');
+      } else {
+        await refreshSessionListOnly();
+      }
     }
   }
 
@@ -1357,6 +1385,7 @@
   });
 
   els.btnNewSession?.addEventListener('click', () => {
+    cancelActiveTurn();
     state.sessionId = '';
     localStorage.removeItem('bf_session_id');
     els.messages.innerHTML = '';
@@ -1364,6 +1393,7 @@
     updateMeter(0, 16384);
     renderSessionList();
     closeDrawer();
+    pushUIState();
   });
 
   els.btnCompact?.addEventListener('click', async () => {
