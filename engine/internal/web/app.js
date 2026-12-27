@@ -642,6 +642,9 @@
       for (let i = 0; i < moveCount; i++) {
         const el = liveTools[i];
         if (el.dataset.status === 'running') break;
+        while (el.previousElementSibling && el.previousElementSibling.classList?.contains('supervisor-pill')) {
+          histList.appendChild(el.previousElementSibling);
+        }
         el.open = false;
         histList.appendChild(el);
       }

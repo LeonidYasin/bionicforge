@@ -83,6 +83,49 @@ func validateToolArgs(name, rawArgs string) string {
 	return ""
 }
 
+func countRecentErrors(trace []stepTraceItem, lastN int) int {
+	start := max(0, len(trace)-lastN)
+	n := 0
+	for _, it := range trace[start:] {
+		if it.Err {
+			n++
+		}
+	}
+	return n
+}
+
+func summarizeToolOutForSupervisor(out string) string {
+	clean := strings.TrimSpace(out)
+	if clean == "" {
+		return ""
+	}
+	lines := strings.Split(clean, "\n")
+	var key []string
+	for i, ln := range lines {
+		low := strings.ToLower(ln)
+		if strings.Contains(low, "what went wrong") ||
+			strings.Contains(low, "failure:") ||
+			strings.Contains(low, "caused by:") ||
+			strings.Contains(low, "build failed") ||
+			strings.Contains(low, "error:") {
+			end := min(len(lines), i+3)
+			for j := i; j < end; j++ {
+				t := strings.TrimSpace(lines[j])
+				if t != "" {
+					key = append(key, t)
+				}
+			}
+			if len(key) >= 4 {
+				break
+			}
+		}
+	}
+	if len(key) > 0 {
+		return capStr(strings.Join(key, " | "), 260)
+	}
+	return capStr(strings.ReplaceAll(clean, "\n", " "), 180)
+}
+
 func runSupervisorCheck(
 	ctx context.Context,
 	cfg config.Config,
@@ -112,13 +155,13 @@ func runSupervisorCheck(
 		sb.WriteByte('\n')
 	}
 	sb.WriteString("Recent Steps:\n")
-	start := max(0, len(trace)-5)
+	start := max(0, len(trace)-6)
 	for _, it := range trace[start:] {
 		status := "OK"
 		if it.Err {
 			status = "ERR"
 		}
-		fmt.Fprintf(&sb, "- #%d %s (%s) [%s]: %s\n", it.Step, it.Tool, capStr(it.Why, 50), status, capStr(strings.ReplaceAll(it.Out, "\n", " "), 180))
+		fmt.Fprintf(&sb, "- #%d %s (%s) [%s]: %s\n", it.Step, it.Tool, capStr(it.Why, 50), status, summarizeToolOutForSupervisor(it.Out))
 	}
 
 	sCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -131,7 +174,7 @@ func runSupervisorCheck(
 				Role: "system",
 				Content: "You are a strict Supervisor watching an Executor coding agent. Reply in one short line.\n" +
 					"If progress toward the goal is healthy, reply strictly: OK\n" +
-					"If the Executor is wasting steps (sleep loops, polling empty bg_logs repeatedly, stuck on an interactive prompt/license, repeating failures, ignoring errors), reply strictly: CORRECT: <concise 1-sentence Russian instruction>",
+					"If the Executor is wasting steps (sleep loops, polling empty bg_logs repeatedly, stuck on an interactive prompt/license, repeating build/command failures, or cutting Gradle/build logs with trailing -Last/tail so 'What went wrong:'/'Caused by:' is lost), reply strictly: CORRECT: <concise 1-sentence Russian instruction>",
 			},
 			{
 				Role:    "user",

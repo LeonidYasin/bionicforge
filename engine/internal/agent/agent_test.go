@@ -411,3 +411,18 @@ func TestInterruptedTurnSavesUserAndPartialContent(t *testing.T) {
 		t.Fatalf("expected partial reasoning saved, got %q", asst.ReasoningContent)
 	}
 }
+
+func TestSupervisorTriggersOnInterleavedBuildErrors(t *testing.T) {
+	trace := []stepTraceItem{
+		{Step: 1, Tool: "pc_ssh", Why: "Build APK", Out: "exit=1\nTo honour JVM settings...\n* What went wrong:\nExecution failed for task ':app:checkDebug'\n> Caused by: Missing android-35\nBUILD FAILED", Err: true},
+		{Step: 2, Tool: "read_file", Why: "Inspect build.gradle", Out: "compileSdk = 35", Err: false},
+		{Step: 3, Tool: "pc_ssh", Why: "Retry Build APK", Out: "exit=1\nBUILD FAILED", Err: true},
+	}
+	if got := countRecentErrors(trace, 6); got != 2 {
+		t.Fatalf("expected 2 recent errors across interleaved read, got %d", got)
+	}
+	summary := summarizeToolOutForSupervisor(trace[0].Out)
+	if !strings.Contains(summary, "What went wrong:") || !strings.Contains(summary, "Missing android-35") {
+		t.Fatalf("expected key Gradle cause extracted, got %q", summary)
+	}
+}

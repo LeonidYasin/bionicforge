@@ -84,7 +84,7 @@ func BuildSystemPrompt(cfg config.Config, store *memory.Store, userQuery, summar
 	fmt.Fprintf(&sb, "Workspace: %s\n", cfg.WorkspaceDir)
 	fmt.Fprintf(&sb, "Rules:\n")
 	fmt.Fprintf(&sb, "1. Locate with grep_search or list_dir BEFORE read_file. Read only needed line ranges.\n")
-	fmt.Fprintf(&sb, "2. Edit cleanly with edit_file; verify builds/tests with run_shell or pc_ssh.\n")
+	fmt.Fprintf(&sb, "2. Edit cleanly with edit_file; verify builds/tests with run_shell or pc_ssh. Batch related quick checks into one shell/ssh call, and for Gradle/build failures extract lines around 'FAILURE:|What went wrong:|Caused by:' instead of truncating with -Last/tail.\n")
 	fmt.Fprintf(&sb, "3. Never fabricate file paths, symbols, or command outputs; report only observed results.\n")
 	fmt.Fprintf(&sb, "4. Never repeat an identical tool call that returned the same output—change parameters or conclude.\n")
 	fmt.Fprintf(&sb, "5. Save important discoveries/fixes via memory_save so future sessions avoid the same trap.\n")
@@ -619,7 +619,8 @@ func RunTurnWithPrompt(
 		}
 
 		// Supervisor Thread (Critic / Watchdog) checks trajectory periodically or on anomalies
-		if cfg.SupervisorEnabled && (watchdogTriggered || consecutiveErrs >= 2 || (step-lastSupervisorStep >= 5 && len(stepTrace) >= 4)) {
+		recentErrs := countRecentErrors(stepTrace, 6)
+		if cfg.SupervisorEnabled && (watchdogTriggered || consecutiveErrs >= 2 || (recentErrs >= 2 && step-lastSupervisorStep >= 2) || (step-lastSupervisorStep >= 5 && len(stepTrace) >= 4)) {
 			lastSupervisorStep = step
 			verdict, correction, ok := runSupervisorCheck(ctx, cfg, rep, target, userText, currentPlan, stepTrace)
 			if ok {
