@@ -35,6 +35,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
+import rikka.shizuku.Shizuku
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -418,6 +419,18 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun captureSnapshot(trigger: String) {
             webView.postDelayed({ captureAndUploadScreen(trigger.ifBlank { "js" }) }, 180)
+        }
+
+        @JavascriptInterface
+        fun requestShizukuPermission(): Boolean {
+            return try {
+                if (!Shizuku.pingBinder()) return false
+                if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) return true
+                Shizuku.requestPermission(4201)
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 }

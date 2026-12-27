@@ -55,11 +55,23 @@ func (e ApprovalError) Error() string {
 	return "CONFIRM_REQUIRED: destructive shell command requires user confirmation: " + e.Command
 }
 
+type PlanStep struct {
+	Title  string `json:"title"`
+	Status string `json:"status"` // pending | in_progress | done | failed | skipped
+}
+
+type PlanHandler func([]PlanStep)
+type DelegateHandler func(ctx context.Context, role, prompt string) string
+
 type Runner struct {
-	Cfg      func() config.Config
-	Store    *memory.Store
-	Approved map[string]bool
-	PromptFn PromptHandler
+	Cfg           func() config.Config
+	Store         *memory.Store
+	Approved      map[string]bool
+	PromptFn      PromptHandler
+	PlanFn        PlanHandler
+	DelegateFn    DelegateHandler
+	Bg            *BgManager
+	ContextWindow int
 }
 
 func Definitions() []any {
@@ -156,6 +168,78 @@ func Definitions() []any {
 			"options":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Clickable answer buttons (default [\"Yes\", \"No\"])"},
 			"allow_custom": map[string]any{"type": "boolean", "description": "Allow typing a custom answer (default true)"},
 		}, []string{"question"}),
+		fn("repo_map", "Summarize a repository's structure, file types, and extracted symbols (func/class/type/def) in one call.", map[string]any{
+			"path":      map[string]any{"type": "string", "description": "Repo directory (default workspace)"},
+			"max_files": map[string]any{"type": "integer", "description": "Max files to index (default 90)"},
+		}, []string{}),
+		fn("find_files", "Find files by glob/substring pattern inside workspace.", map[string]any{
+			"pattern":     map[string]any{"type": "string", "description": "Glob or substring (e.g. *.kt, *tts*)"},
+			"path":        map[string]any{"type": "string", "description": "Root directory (default workspace)"},
+			"max_results": map[string]any{"type": "integer", "description": "Max results (default 80)"},
+		}, []string{"pattern"}),
+		fn("git_tool", "Run safe git inspection/sync commands (status, diff, patch, log, branch, remote, pull, clone, commit) on phone or PC.", map[string]any{
+			"action": map[string]any{"type": "string", "description": "status|diff|patch|log|branch|remote|pull|clone|commit"},
+			"target": map[string]any{"type": "string", "description": "phone (default) or pc"},
+			"path":   map[string]any{"type": "string", "description": "Repo path (default workspace)"},
+			"args":   map[string]any{"type": "string", "description": "Optional git extra arguments"},
+		}, []string{"action"}),
+		fn("web_search", "Search the web (DuckDuckGo HTML) for docs, errors, or GitHub repos without API keys.", map[string]any{
+			"query":       map[string]any{"type": "string"},
+			"max_results": map[string]any{"type": "integer", "description": "Max results (default 6)"},
+		}, []string{"query"}),
+		fn("read_skill", "List or read SKILL.md workflows in workspace (.agents/skills or .gemini/skills).", map[string]any{
+			"name": map[string]any{"type": "string", "description": "'list' or skill folder name"},
+		}, []string{"name"}),
+		fn("pc_sync", "Transfer binary/text files between Phone and PC via SSH with SHA-256 verification.", map[string]any{
+			"direction":   map[string]any{"type": "string", "description": "to_pc or from_pc"},
+			"local_path":  map[string]any{"type": "string", "description": "Phone file path"},
+			"remote_path": map[string]any{"type": "string", "description": "Windows PC file path"},
+		}, []string{"direction", "local_path", "remote_path"}),
+		fn("bg_start", "Launch a long-running background task (FFmpeg, TTS, Gradle) on PC (detached WMI) or Phone.", map[string]any{
+			"target":  map[string]any{"type": "string", "description": "pc or phone"},
+			"command": map[string]any{"type": "string"},
+			"cwd":     map[string]any{"type": "string"},
+			"name":    map[string]any{"type": "string"},
+		}, []string{"target", "command"}),
+		fn("bg_logs", "List background tasks or tail output logs + exit status of a task.", map[string]any{
+			"task_id":    map[string]any{"type": "string", "description": "'list' or bg_* task ID"},
+			"tail_lines": map[string]any{"type": "integer", "description": "Lines from end (default 40)"},
+		}, []string{"task_id"}),
+		fn("bg_kill", "Stop a running background task on PC or Phone.", map[string]any{
+			"task_id": map[string]any{"type": "string"},
+		}, []string{"task_id"}),
+		fn("schedule_task", "Schedule a delayed notification or command on Phone/PC.", map[string]any{
+			"name":      map[string]any{"type": "string"},
+			"delay_sec": map[string]any{"type": "integer"},
+			"title":     map[string]any{"type": "string"},
+			"message":   map[string]any{"type": "string"},
+			"command":   map[string]any{"type": "string"},
+			"target":    map[string]any{"type": "string", "description": "phone or pc"},
+		}, []string{"delay_sec"}),
+		fn("android_shizuku", "Run an elevated Android ADB shell command (uid=2000) via Shizuku (logcat, am start, dumpsys, Android/data).", map[string]any{
+			"command":     map[string]any{"type": "string"},
+			"timeout_sec": map[string]any{"type": "integer"},
+		}, []string{"command"}),
+		fn("android_install_apk", "Install an APK on the smartphone cleanly via Shizuku (pm install -r -t).", map[string]any{
+			"apk_path": map[string]any{"type": "string"},
+		}, []string{"apk_path"}),
+		fn("plan_steps", "Display or update a live checklist of 3-10 steps inside the current chat card.", map[string]any{
+			"steps": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"title":  map[string]any{"type": "string"},
+						"status": map[string]any{"type": "string", "description": "pending|in_progress|done|failed|skipped"},
+					},
+					"required": []string{"title", "status"},
+				},
+			},
+		}, []string{"steps"}),
+		fn("delegate_task", "Run an isolated subagent with a fresh context (e.g. analyze a huge repo module) and return a concise summary.", map[string]any{
+			"role":   map[string]any{"type": "string", "description": "Short role e.g. 'Repo Analyzer'"},
+			"prompt": map[string]any{"type": "string", "description": "Specific research/analysis task"},
+		}, []string{"role", "prompt"}),
 	}
 }
 
@@ -246,6 +330,46 @@ func (r *Runner) Execute(ctx context.Context, name string, rawArgs string) (stri
 		return r.androidBuildAPK(ctx, cfg, args), nil
 	case "ask_user":
 		return r.askUser(ctx, args), nil
+	case "repo_map":
+		return r.repoMap(cfg.WorkspaceDir, strArg(args, "path"), intArg(args, "max_files", 90)), nil
+	case "find_files":
+		return r.findFiles(cfg.WorkspaceDir, strArg(args, "pattern"), strArg(args, "path"), intArg(args, "max_results", 80)), nil
+	case "git_tool":
+		return r.gitTool(ctx, cfg, strArg(args, "action"), strArg(args, "target"), strArg(args, "path"), strArg(args, "args")), nil
+	case "web_search":
+		return webSearch(ctx, strArg(args, "query"), intArg(args, "max_results", 6)), nil
+	case "read_skill":
+		return r.readSkill(cfg.WorkspaceDir, firstStrArg(args, "name", "query")), nil
+	case "pc_sync":
+		return r.pcSync(ctx, cfg, strArg(args, "direction"), strArg(args, "local_path"), strArg(args, "remote_path")), nil
+	case "bg_start":
+		if r.Bg == nil {
+			r.Bg = NewBgManager()
+		}
+		return r.Bg.Start(ctx, r, cfg, strArg(args, "target"), strArg(args, "name"), strArg(args, "command"), strArg(args, "cwd")), nil
+	case "bg_logs":
+		if r.Bg == nil {
+			return "No background tasks recorded yet.", nil
+		}
+		return r.Bg.Logs(ctx, r, cfg, strArg(args, "task_id"), intArg(args, "tail_lines", 40)), nil
+	case "bg_kill":
+		if r.Bg == nil {
+			return "No background tasks recorded.", nil
+		}
+		return r.Bg.Kill(ctx, r, cfg, strArg(args, "task_id")), nil
+	case "schedule_task":
+		return r.scheduleTask(cfg, strArg(args, "name"), intArg(args, "delay_sec", 60), strArg(args, "title"), strArg(args, "message"), strArg(args, "command"), strArg(args, "target")), nil
+	case "android_shizuku":
+		return r.androidShizuku(ctx, strArg(args, "command"), intArg(args, "timeout_sec", 60)), nil
+	case "android_install_apk":
+		return r.androidInstallAPK(ctx, cfg.WorkspaceDir, firstStrArg(args, "apk_path", "path")), nil
+	case "plan_steps":
+		return r.handlePlanSteps(args), nil
+	case "delegate_task":
+		if r.DelegateFn == nil {
+			return "error: delegate_task unavailable in subagent or current mode", nil
+		}
+		return r.DelegateFn(ctx, strArg(args, "role"), strArg(args, "prompt")), nil
 	default:
 		return fmt.Sprintf("error: unknown tool %q", name), nil
 	}
@@ -364,11 +488,13 @@ func (r *Runner) readFile(ws, p string, startLine, endLine int) string {
 	if err != nil {
 		return fmt.Sprintf("error reading %s: %v", fp, err)
 	}
+	maxLines := MaxReadLinesFor(r.ContextWindow)
+	maxBytes := MaxReadBytesFor(r.ContextWindow)
 	if startLine < 1 {
 		startLine = 1
 	}
-	if endLine <= 0 || endLine-startLine+1 > MaxReadLines {
-		endLine = startLine + MaxReadLines - 1
+	if endLine <= 0 || endLine-startLine+1 > maxLines {
+		endLine = startLine + maxLines - 1
 	}
 	lines := strings.Split(string(raw), "\n")
 	total := len(lines)
@@ -382,8 +508,8 @@ func (r *Runner) readFile(ws, p string, startLine, endLine int) string {
 	fmt.Fprintf(&sb, "File: %s (lines %d-%d of %d)\n", fp, startLine, endLine, total)
 	for i := startLine - 1; i < endLine; i++ {
 		line := strings.TrimSuffix(lines[i], "\r")
-		if sb.Len()+len(line)+16 > MaxReadBytes {
-			fmt.Fprintf(&sb, "... (truncated at %d bytes; use start_line=%d to continue)\n", MaxReadBytes, i+1)
+		if sb.Len()+len(line)+16 > maxBytes {
+			fmt.Fprintf(&sb, "... (truncated at %d bytes; use start_line=%d to continue)\n", maxBytes, i+1)
 			break
 		}
 		fmt.Fprintf(&sb, "%d: %s\n", i+1, line)
@@ -485,7 +611,7 @@ func (r *Runner) runShell(ctx context.Context, cfg config.Config, command, cwd s
 			cancel()
 		},
 	)
-	res := capBytes(outStr, MaxShellOut)
+	res := capBytes(outStr, MaxShellOutFor(r.ContextWindow))
 	if err != nil {
 		return fmt.Sprintf("exit=%v\n%s", err, res), nil
 	}
@@ -589,7 +715,7 @@ func (r *Runner) pcSSH(ctx context.Context, cfg config.Config, command string, t
 			_ = sess.Close()
 		},
 	)
-	txt := capBytes(rawOut, MaxShellOut)
+	txt := capBytes(rawOut, MaxShellOutFor(r.ContextWindow))
 	if runErr != nil {
 		return fmt.Sprintf("exit=%v\n%s", runErr, txt)
 	}
@@ -601,14 +727,24 @@ func (r *Runner) pcSSH(ctx context.Context, cfg config.Config, command string, t
 
 func (r *Runner) browserMCP(ctx context.Context, cfg config.Config, server, toolName string, arguments any) string {
 	var url, tok string
-	switch strings.ToLower(strings.TrimSpace(server)) {
+	srvKey := strings.ToLower(strings.TrimSpace(server))
+	switch srvKey {
 	case "tubepilot":
 		url = cfg.TubePilotURL
 	case "titanium":
 		url = cfg.TitaniumURL
 		tok = ResolveTitaniumToken(cfg)
 	default:
-		return "error: server must be 'tubepilot' or 'titanium'"
+		for _, cm := range cfg.CustomMCP {
+			if strings.EqualFold(strings.TrimSpace(cm.Name), srvKey) {
+				url = strings.TrimSpace(cm.URL)
+				tok = strings.TrimSpace(cm.Token)
+				break
+			}
+		}
+		if url == "" {
+			return fmt.Sprintf("error: unknown MCP server %q (configure custom MCP servers in Settings, or use 'tubepilot'/'titanium')", server)
+		}
 	}
 	if url == "" {
 		return "error: MCP URL not configured"
@@ -1000,6 +1136,37 @@ func encodeVisionDataURL(raw []byte, path string) string {
 		mime = "image/webp"
 	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
+}
+
+func (r *Runner) handlePlanSteps(args map[string]any) string {
+	rawSteps, ok := args["steps"].([]any)
+	if !ok {
+		return "error: steps array is required"
+	}
+	var steps []PlanStep
+	for _, item := range rawSteps {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		title, _ := m["title"].(string)
+		status, _ := m["status"].(string)
+		if strings.TrimSpace(title) == "" {
+			continue
+		}
+		if status == "" {
+			status = "pending"
+		}
+		steps = append(steps, PlanStep{Title: strings.TrimSpace(title), Status: strings.TrimSpace(status)})
+	}
+	if len(steps) == 0 {
+		return "error: steps cannot be empty"
+	}
+	if r.PlanFn != nil {
+		r.PlanFn(steps)
+	}
+	b, _ := json.Marshal(steps)
+	return "Updated plan_steps: " + string(b)
 }
 
 func capBytes(s string, max int) string {

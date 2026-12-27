@@ -14,34 +14,41 @@ import (
 
 const (
 	AppName     = "BionicForge"
-	AppVersion  = "1.1.2"
-	VersionCode = 11
+	AppVersion  = "1.2.0"
+	VersionCode = 12
 	PackageID   = "com.bionicforge.agent"
 )
 
+type MCPConfig struct {
+	Name  string `json:"name"`
+	URL   string `json:"url"`
+	Token string `json:"token,omitempty"`
+}
+
 type Config struct {
-	WorkspaceDir       string `json:"workspace_dir"`
-	DataDir            string `json:"data_dir"`
-	BindAddr           string `json:"bind_addr"`
-	PCBaseURL          string `json:"pc_base_url"`
-	PCKey              string `json:"pc_key"`
-	PhoneBaseURL       string `json:"phone_base_url"`
-	PhoneKey           string `json:"phone_key"`
-	EmbedBaseURL       string `json:"embed_base_url"`
-	CloudBaseURL       string `json:"cloud_base_url"`
-	CloudKey           string `json:"cloud_key"`
-	CloudModel         string `json:"cloud_model"`
-	RouteMode          string `json:"route_mode"`   // auto | pc | phone | cloud
-	ActiveModel        string `json:"active_model"` // auto | pc/<id> | phone/<id> | cloud/<id>
-	SSHHost            string `json:"ssh_host"`
-	SSHUser            string `json:"ssh_user"`
-	SSHKeyPath         string `json:"ssh_key_path"`
-	TubePilotURL       string `json:"tubepilot_url"`
-	TitaniumURL        string `json:"titanium_url"`
-	TitaniumToken      string `json:"titanium_token"`
-	ExtraPath          string `json:"extra_path"`
-	MaxAgentSteps      int    `json:"max_agent_steps"`
-	ConfirmDestructive bool   `json:"confirm_destructive"`
+	WorkspaceDir       string      `json:"workspace_dir"`
+	DataDir            string      `json:"data_dir"`
+	BindAddr           string      `json:"bind_addr"`
+	PCBaseURL          string      `json:"pc_base_url"`
+	PCKey              string      `json:"pc_key"`
+	PhoneBaseURL       string      `json:"phone_base_url"`
+	PhoneKey           string      `json:"phone_key"`
+	EmbedBaseURL       string      `json:"embed_base_url"`
+	CloudBaseURL       string      `json:"cloud_base_url"`
+	CloudKey           string      `json:"cloud_key"`
+	CloudModel         string      `json:"cloud_model"`
+	RouteMode          string      `json:"route_mode"`   // auto | pc | phone | cloud
+	ActiveModel        string      `json:"active_model"` // auto | pc/<id> | phone/<id> | cloud/<id>
+	SSHHost            string      `json:"ssh_host"`
+	SSHUser            string      `json:"ssh_user"`
+	SSHKeyPath         string      `json:"ssh_key_path"`
+	TubePilotURL       string      `json:"tubepilot_url"`
+	TitaniumURL        string      `json:"titanium_url"`
+	TitaniumToken      string      `json:"titanium_token"`
+	CustomMCP          []MCPConfig `json:"custom_mcp,omitempty"`
+	ExtraPath          string      `json:"extra_path"`
+	MaxAgentSteps      int         `json:"max_agent_steps"`
+	ConfirmDestructive bool        `json:"confirm_destructive"`
 }
 
 func Default(dataDir string) Config {
@@ -101,9 +108,6 @@ func Load(dataDir string) (Config, error) {
 	}
 	if cfg.SSHKeyPath == "" {
 		cfg.SSHKeyPath = filepath.Join(cfg.DataDir, "ssh_id_ed25519")
-	}
-	if cfg.MaxAgentSteps <= 0 {
-		cfg.MaxAgentSteps = 16
 	}
 	if cfg.BindAddr == "" {
 		cfg.BindAddr = "127.0.0.1:8790"

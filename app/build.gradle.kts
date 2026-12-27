@@ -14,8 +14,8 @@ android {
         applicationId = "com.bionicforge.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.2"
+        versionCode = 12
+        versionName = "1.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -51,6 +51,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        aidl = true
     }
 
     applicationVariants.all {
@@ -66,6 +67,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")

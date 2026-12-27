@@ -28,14 +28,15 @@ type ModelInfo struct {
 }
 
 type ProbeReport struct {
-	PCOnline       bool        `json:"pc_online"`
-	PCActiveModel  string      `json:"pc_active_model,omitempty"`
-	PhoneOnline    bool        `json:"phone_online"`
-	EmbedOnline    bool        `json:"embed_online"`
-	CloudConfigured bool       `json:"cloud_configured"`
-	TubePilotOK    bool        `json:"tubepilot_ok"`
-	TitaniumOK     bool        `json:"titanium_ok"`
-	Models         []ModelInfo `json:"models"`
+	PCOnline        bool            `json:"pc_online"`
+	PCActiveModel   string          `json:"pc_active_model,omitempty"`
+	PhoneOnline     bool            `json:"phone_online"`
+	EmbedOnline     bool            `json:"embed_online"`
+	CloudConfigured bool            `json:"cloud_configured"`
+	TubePilotOK     bool            `json:"tubepilot_ok"`
+	TitaniumOK      bool            `json:"titanium_ok"`
+	CustomMCPOK     map[string]bool `json:"custom_mcp_ok,omitempty"`
+	Models          []ModelInfo     `json:"models"`
 }
 
 type Target struct {
@@ -253,6 +254,24 @@ func ProbeAll(cfg config.Config, titaniumToken string) ProbeReport {
 		rep.TitaniumOK = ok
 		mu.Unlock()
 	}()
+
+	for _, cm := range cfg.CustomMCP {
+		if strings.TrimSpace(cm.Name) == "" || strings.TrimSpace(cm.URL) == "" {
+			continue
+		}
+		cmCopy := cm
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok := checkMCPAlive(cmCopy.URL, cmCopy.Token)
+			mu.Lock()
+			if rep.CustomMCPOK == nil {
+				rep.CustomMCPOK = map[string]bool{}
+			}
+			rep.CustomMCPOK[cmCopy.Name] = ok
+			mu.Unlock()
+		}()
+	}
 
 	wg.Wait()
 

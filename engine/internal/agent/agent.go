@@ -16,24 +16,25 @@ import (
 )
 
 type Event struct {
-	Type        string   `json:"type"` // meta | reasoning | content | tool_start | tool_end | compacted | approval_required | user_prompt | done | error
-	Text        string   `json:"text,omitempty"`
-	Model       string   `json:"model,omitempty"`
-	Backend     string   `json:"backend,omitempty"`
-	Tool        string   `json:"tool,omitempty"`
-	Args        string   `json:"args,omitempty"`
-	Output      string   `json:"output,omitempty"`
-	Command     string   `json:"command,omitempty"`
-	PromptID    string   `json:"prompt_id,omitempty"`
-	PromptMode  string   `json:"prompt_mode,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	Question    string   `json:"question,omitempty"`
-	OutputTail  string   `json:"output_tail,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	AllowCustom bool     `json:"allow_custom,omitempty"`
-	Tokens      int      `json:"tokens,omitempty"`
-	Window      int      `json:"window,omitempty"`
-	Step        int      `json:"step,omitempty"`
+	Type        string           `json:"type"` // meta | reasoning | content | tool_start | tool_end | compacted | approval_required | user_prompt | plan_steps | done | error
+	Text        string           `json:"text,omitempty"`
+	Model       string           `json:"model,omitempty"`
+	Backend     string           `json:"backend,omitempty"`
+	Tool        string           `json:"tool,omitempty"`
+	Args        string           `json:"args,omitempty"`
+	Output      string           `json:"output,omitempty"`
+	Command     string           `json:"command,omitempty"`
+	PromptID    string           `json:"prompt_id,omitempty"`
+	PromptMode  string           `json:"prompt_mode,omitempty"`
+	Title       string           `json:"title,omitempty"`
+	Question    string           `json:"question,omitempty"`
+	OutputTail  string           `json:"output_tail,omitempty"`
+	Options     []string         `json:"options,omitempty"`
+	AllowCustom bool             `json:"allow_custom,omitempty"`
+	Plan        []tools.PlanStep `json:"plan,omitempty"`
+	Tokens      int              `json:"tokens,omitempty"`
+	Window      int              `json:"window,omitempty"`
+	Step        int              `json:"step,omitempty"`
 }
 
 func EstimateMessageTokens(m memory.Message) int {
@@ -85,8 +86,19 @@ func BuildSystemPrompt(cfg config.Config, store *memory.Store, userQuery, summar
 	fmt.Fprintf(&sb, "3. Never fabricate file paths, symbols, or command outputs; report only observed results.\n")
 	fmt.Fprintf(&sb, "4. Never repeat an identical tool call that returned the same output—change parameters or conclude.\n")
 	fmt.Fprintf(&sb, "5. Save important discoveries/fixes via memory_save so future sessions avoid the same trap.\n")
-	fmt.Fprintf(&sb, "6. Built-in tools: download_file & extract_archive (.zip/.tar.gz/.tar) work offline on phone; android_init_project + android_build_apk build signed Java Android APKs directly on phone (AAPT+ECJ+D8+ApkSigner); pc_ssh runs PowerShell on PC (use for Gradle/Kotlin); inspect_image & attached images support Vision.\n")
+	fmt.Fprintf(&sb, "6. Built-in tools: repo_map & find_files for large repos; pc_ssh, pc_sync (SFTP Phone<->PC) & bg_start/bg_logs (detached PC/Phone tasks for audio/video/Gradle); android_init_project + android_build_apk (local Java APK); android_install_apk & android_shizuku (uid=2000 ADB OS access); web_search & browser_mcp; delegate_task (isolated subagent); plan_steps (UI checklist).\n")
 	fmt.Fprintf(&sb, "7. When you need user confirmation/choice (e.g. accepting licenses, choosing Yes/No, resolving interactive prompts), call ask_user so clickable buttons appear in the app UI instead of telling the user to type in a console.\n")
+
+	if skills := tools.DiscoverSkills(cfg.WorkspaceDir); len(skills) > 0 {
+		var names []string
+		for _, sk := range skills {
+			names = append(names, sk.Name)
+		}
+		fmt.Fprintf(&sb, "\nAvailable Skills (call read_skill when relevant): %s\n", strings.Join(names, ", "))
+	}
+	if agentsNote := tools.ReadWorkspaceAgentsNote(cfg.WorkspaceDir); agentsNote != "" {
+		fmt.Fprintf(&sb, "\nWorkspace AGENTS.md rules:\n%s\n", agentsNote)
+	}
 
 	if userQuery != "" && store != nil {
 		hits := store.SearchKnowledge(userQuery, 2)
@@ -217,7 +229,7 @@ func RunTurn(
 	approvedCmds map[string]bool,
 	emit func(Event),
 ) error {
-	return RunTurnWithPrompt(ctx, cfg, store, sess, userText, imageURLs, requestedModel, approvedCmds, nil, emit)
+	return RunTurnWithPrompt(ctx, cfg, store, sess, userText, imageURLs, requestedModel, approvedCmds, nil, nil, emit)
 }
 
 func RunTurnWithPrompt(
@@ -230,6 +242,7 @@ func RunTurnWithPrompt(
 	requestedModel string,
 	approvedCmds map[string]bool,
 	promptFn tools.PromptHandler,
+	bg *tools.BgManager,
 	emit func(Event),
 ) error {
 	if sess.ID == "" {
@@ -289,11 +302,22 @@ func RunTurnWithPrompt(
 		Window:  target.ContextWindow,
 	})
 
+	if bg == nil {
+		bg = tools.NewBgManager()
+	}
 	runner := &tools.Runner{
-		Cfg:      func() config.Config { return cfg },
-		Store:    store,
-		Approved: approvedCmds,
-		PromptFn: promptFn,
+		Cfg:           func() config.Config { return cfg },
+		Store:         store,
+		Approved:      approvedCmds,
+		PromptFn:      promptFn,
+		Bg:            bg,
+		ContextWindow: target.ContextWindow,
+		PlanFn: func(steps []tools.PlanStep) {
+			emit(Event{Type: "plan_steps", Plan: steps})
+		},
+		DelegateFn: func(dCtx context.Context, role, prompt string) string {
+			return runSubagent(dCtx, cfg, store, target, bg, role, prompt, emit)
+		},
 	}
 
 	softBudget := cfg.MaxAgentSteps

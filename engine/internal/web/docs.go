@@ -27,9 +27,11 @@ BionicForge — автономное Android-приложение (com.bionicfor
    - Гибридный поиск (BM25 + триграммы кириллицы/латиницы + эмбеддинги /v1/embeddings).
    - download_file и extract_archive (.zip, .tar.gz, .tgz), встроенный SSH-клиент (pc_ssh), управление браузерами (browser_mcp).
    - Встроенная диагностика /api/diag/logs, /api/diag/snapshot, /api/diag/screen.png.
-5. **Интерактивные запросы и безопасность**:
-   - Инструмент ask_user и живой перехват StdinPipe в pc_ssh / run_shell: при вопросах вроде (y/N) или принятии лицензий в приложении всплывает окно с кнопками «Yes (y)», «Yes ко всем», «No (n)» и ручным вводом.
-   - Подтверждение опасных shell-команд перед выполнением через нативный <dialog>.
+6. **Полный доступ к Android (Shizuku uid=2000), фоновые задачи и субагенты (v1.2.0)**:
+   - Shizuku SDK прямо в приложении: android_install_apk (pm install -r) и android_shizuku (logcat, am start, dumpsys, Android/data).
+   - Для больших репозиториев: repo_map (карта файлов и символов), find_files, git_tool (на телефоне и ПК), web_search, read_skill (подхват AGENTS.md и SKILL.md) и адаптивные лимиты контекста под 128K ПК-модели.
+   - Фоновые задачи на ПК и телефоне: pc_sync (SFTP обмен файлами с SHA-256), bg_start/bg_logs/bg_kill (долгий рендер аудио/видео/Gradle на ПК через detached WMI и на телефоне под WakeLock), schedule_task, delegate_task (изолированный субагент) и plan_steps (чек-лист этапов в чате).
+   - Поддержка произвольных пользовательских MCP-серверов (custom_mcp) в Настройках.
 
 ## Системные пути на Android
 
@@ -50,6 +52,8 @@ func DefaultHelpHTML(packageID, version, buildVariant string) string {
   <li><strong>Подключение ПК по SSH:</strong> откройте «Настройки роутинга и SSH», скопируйте Ed25519-ключ и добавьте его в <code>authorized_keys</code> пользователя <code>l</code> на ПК (для Kotlin/Gradle и тяжёлых сборок).</li>
   <li><strong>Работа с фото (Vision):</strong> прикрепите скриншот через скрепку — движок перенаправит запрос на Vision-модель или вызовет <code>inspect_image</code>.</li>
   <li><strong>Память проекта (RAG):</strong> добавляйте важные команды вручную или через <code>memory_save</code>.</li>
+  <li><strong>Shizuku и установка APK:</strong> нажмите на статус в шапке → «Разрешить Shizuku», чтобы агент мог сам устанавливать собранные APK (<code>android_install_apk</code>), читать <code>logcat</code> и запускать приложения.</li>
+  <li><strong>Большие репо и долгие сборки на ПК:</strong> агент использует <code>repo_map</code>, субагентов (<code>delegate_task</code>), <code>git_tool</code>, SFTP-синхронизацию (<code>pc_sync</code>) и фоновые задачи (<code>bg_start</code>) для длинных аудио/видео-рендеров на ПК.</li>
 </ul>
 <p style="color:var(--fg-muted);font-size:0.8rem">Сборка: %s v%s (%s)</p>
 `, packageID, version, buildVariant)

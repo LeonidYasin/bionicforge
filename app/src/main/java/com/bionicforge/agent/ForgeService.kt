@@ -27,6 +27,7 @@ class ForgeService : Service() {
 
     private var process: Process? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var shizukuBridge: ShizukuBridge? = null
     private val stopping = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -41,6 +42,7 @@ class ForgeService : Service() {
             startForeground(NOTIF_ID, notif)
         }
         acquireWakeLock()
+        shizukuBridge = ShizukuBridge(this).apply { start() }
         startEngineLoop()
     }
 
@@ -118,6 +120,12 @@ class ForgeService : Service() {
                     env["TMPDIR"] = cacheDir.absolutePath
                     env["BIONICFORGE_NATIVE_DIR"] = applicationInfo.nativeLibraryDir
                     env["BIONICFORGE_SDK_DIR"] = sdkDir.absolutePath
+                    shizukuBridge?.let { sb ->
+                        if (sb.port > 0) {
+                            env["BIONICFORGE_SHIZUKU_URL"] = "http://127.0.0.1:${sb.port}"
+                            env["BIONICFORGE_SHIZUKU_TOKEN"] = sb.token
+                        }
+                    }
 
                     val p = pb.start()
                     process = p
@@ -174,6 +182,9 @@ class ForgeService : Service() {
 
     override fun onDestroy() {
         stopping.set(true)
+        try {
+            shizukuBridge?.stop()
+        } catch (_: Throwable) {}
         try {
             process?.destroy()
         } catch (_: Throwable) {}

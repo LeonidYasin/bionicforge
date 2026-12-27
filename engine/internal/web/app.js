@@ -28,6 +28,8 @@
     drawerWsNote: document.getElementById('drawer-ws-note'),
     pillPC: document.getElementById('pill-pc'),
     pillSDK: document.getElementById('pill-sdk'),
+    pillShizuku: document.getElementById('pill-shizuku'),
+    btnShizukuPerm: document.getElementById('btn-shizuku-perm'),
     pillPhone: document.getElementById('pill-phone'),
     pillMCP: document.getElementById('pill-mcp'),
     pillWS: document.getElementById('pill-ws'),
@@ -301,12 +303,25 @@
         els.pillSDK.title = sdk.Detail || '';
       }
 
+      const shiz = st.shizuku || {};
+      if (els.pillShizuku) {
+        els.pillShizuku.textContent = shiz.granted ? 'Shizuku: OK' : (shiz.available ? 'Shizuku: нет прав' : 'Shizuku: offline');
+        els.pillShizuku.className = `pill ${shiz.granted ? 'ok' : (shiz.available ? 'warn' : '')}`;
+        els.pillShizuku.title = shiz.detail || '';
+      }
+      if (els.btnShizukuPerm) {
+        els.btnShizukuPerm.hidden = !(shiz.available && !shiz.granted);
+      }
+
       els.pillPhone.textContent = probe.phone_online ? 'Phone LLM: ON' : 'Phone LLM: offline';
       els.pillPhone.className = `pill ${probe.phone_online ? 'ok' : ''}`;
 
       const mcps = [];
       if (probe.tubepilot_ok) mcps.push('TubePilot');
       if (probe.titanium_ok) mcps.push('Titanium');
+      for (const [k, ok] of Object.entries(probe.custom_mcp_ok || {})) {
+        if (ok) mcps.push(k);
+      }
       els.pillMCP.textContent = mcps.length ? `MCP: ${mcps.join('+')}` : 'MCP: offline';
       els.pillMCP.className = `pill ${mcps.length ? 'ok' : ''}`;
 
@@ -320,6 +335,7 @@
       if (probe.pc_online) badges.push(`PC: ${shortModelLabel(probe.pc_active_model) || 'ON'}`);
       else if (probe.phone_online) badges.push('Phone LLM');
       if (sdk.Ready) badges.push('SDK');
+      if (shiz.granted) badges.push('Shizuku');
       if (mcps.length) badges.push(mcps.join('+'));
       if (els.statusDot) {
         els.statusDot.className = `status-dot ${(probe.pc_online || probe.phone_online) ? 'ok' : ''}`;
@@ -461,6 +477,7 @@
         </div>
       </div>
       <details class="trace-box" hidden><summary>Размышления</summary><pre class="reasoning-pre"></pre></details>
+      <ul class="plan-list" hidden></ul>
       <div class="timeline"></div>
       <div class="tools-wrap"></div>
       <div class="msg-body"></div>
@@ -910,6 +927,13 @@
             } else if (ev.type === 'user_prompt') {
               setTurnStatus(true, `${ev.title || 'Ожидается ответ'}…`);
               openUserPromptModal(ev, card);
+            } else if (ev.type === 'plan_steps') {
+              const planEl = card.querySelector('.plan-list');
+              if (planEl && Array.isArray(ev.plan)) {
+                const icon = { done: '✓', in_progress: '⏳', failed: '✗', skipped: '↷', pending: '○' };
+                planEl.innerHTML = ev.plan.map((s) => `<li class="plan-item ${escapeHTML(s.status || 'pending')}"><span>${icon[s.status] || '○'}</span><span>${escapeHTML(s.title)}</span></li>`).join('');
+                planEl.hidden = ev.plan.length === 0;
+              }
             } else if (ev.type === 'error') {
               const errBox = document.createElement('div');
               errBox.className = 'pill warn';
@@ -1123,6 +1147,10 @@
       if (inp.type === 'checkbox') inp.checked = Boolean(v);
       else inp.value = v ?? '';
     }
+    const mcpInp = els.settingsForm.elements.namedItem('custom_mcp_json');
+    if (mcpInp) {
+      mcpInp.value = Array.isArray(cfg.custom_mcp) && cfg.custom_mcp.length ? JSON.stringify(cfg.custom_mcp, null, 2) : '';
+    }
     els.sshPubKey.value = res.ssh_public_key || '';
     els.settingsMsg.hidden = true;
   }
@@ -1132,7 +1160,21 @@
     const fd = new FormData(els.settingsForm);
     const payload = { ...state.config };
     for (const [k, v] of fd.entries()) {
-      payload[k] = v;
+      if (k !== 'custom_mcp_json') payload[k] = v;
+    }
+    const rawMCP = String(fd.get('custom_mcp_json') || '').trim();
+    if (rawMCP) {
+      try {
+        const parsed = JSON.parse(rawMCP);
+        if (!Array.isArray(parsed)) throw new Error('must be array');
+        payload.custom_mcp = parsed;
+      } catch (err) {
+        els.settingsMsg.textContent = `Ошибка JSON в доп. MCP: ${err.message}`;
+        els.settingsMsg.hidden = false;
+        return;
+      }
+    } else {
+      payload.custom_mcp = [];
     }
     payload.confirm_destructive = Boolean(els.settingsForm.elements.namedItem('confirm_destructive').checked);
     payload.max_agent_steps = Math.max(0, parseInt(payload.max_agent_steps ?? '0', 10) || 0);
@@ -1145,6 +1187,18 @@
     els.settingsMsg.hidden = false;
     await refreshStatus();
   });
+
+  async function triggerShizukuPermission() {
+    const calledJS = window.BionicAndroid?.requestShizukuPermission?.();
+    const st = await api('/api/shizuku/request', { method: 'POST' }).catch(() => ({}));
+    if (els.settingsMsg) {
+      els.settingsMsg.textContent = st.detail || (calledJS ? 'Запрос Shizuku отправлен.' : 'Запустите приложение Shizuku.');
+      els.settingsMsg.hidden = false;
+    }
+    setTimeout(refreshStatus, 1000);
+  }
+  els.btnShizukuPerm?.addEventListener('click', triggerShizukuPermission);
+  document.getElementById('btn-settings-shizuku')?.addEventListener('click', triggerShizukuPermission);
 
   document.getElementById('btn-keygen')?.addEventListener('click', async () => {
     const res = await api('/api/ssh/keygen', { method: 'POST' });

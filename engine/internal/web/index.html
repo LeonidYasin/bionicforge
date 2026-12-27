@@ -43,11 +43,13 @@
     <div class="nodes-pills">
       <span class="pill" id="pill-pc">PC: проверка…</span>
       <span class="pill" id="pill-sdk">Phone SDK: …</span>
+      <span class="pill" id="pill-shizuku">Shizuku: …</span>
       <span class="pill" id="pill-phone">Phone LLM: проверка…</span>
       <span class="pill" id="pill-mcp">MCP: проверка…</span>
       <span class="pill" id="pill-ws">WS: —</span>
     </div>
     <div class="nodes-popover-actions">
+      <button type="button" id="btn-shizuku-perm" class="chip-btn primary" hidden>Разрешить Shizuku</button>
       <button type="button" class="chip-btn" data-open="dlg-settings">Настройки роутинга и SSH</button>
       <button type="button" class="chip-btn" data-open="dlg-diag">Диагностика</button>
     </div>
@@ -180,6 +182,12 @@
       <label>Titanium MCP URL
         <input type="url" name="titanium_url" placeholder="http://127.0.0.1:8775/mcp">
       </label>
+      <label>Доп. MCP-серверы (JSON: [{"name":"...","url":"...","token":""}])
+        <textarea name="custom_mcp_json" rows="2" placeholder='[{"name":"local_mcp","url":"http://127.0.0.1:9000/mcp"}]'></textarea>
+      </label>
+      <div class="row-actions">
+        <button type="button" id="btn-settings-shizuku" class="chip-btn">Разрешить Shizuku (uid=2000)</button>
+      </div>
       <label>Макс. шагов за ход (0 = адаптивно по прогрессу)
         <input type="number" name="max_agent_steps" min="0" max="200" step="1">
       </label>

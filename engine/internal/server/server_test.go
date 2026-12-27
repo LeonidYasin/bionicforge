@@ -235,3 +235,70 @@ func TestChatStreamInteractivePromptAndRespond(t *testing.T) {
 		t.Fatalf("expected full prompt flow, got sawPrompt=%v sawAccepted=%v sawDone=%v", sawPrompt, sawAccepted, sawDone)
 	}
 }
+
+func TestSubagentAndPlanStepsSSE(t *testing.T) {
+	var callNum atomic.Int32
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","active_model":"mock-coder","data":[{"id":"mock-coder","context_length":131072}]}`))
+		case "/v1/chat/completions":
+			n := callNum.Add(1)
+			var reqBody map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			stream, _ := reqBody["stream"].(bool)
+			if !stream {
+				// Subagent non-stream call
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Subagent found main.go."}}]}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			switch n {
+			case 1:
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"p1\",\"type\":\"function\",\"function\":{\"name\":\"plan_steps\",\"arguments\":\"{\\\"steps\\\":[{\\\"title\\\":\\\"Scan\\\",\\\"status\\\":\\\"in_progress\\\"},{\\\"title\\\":\\\"Done\\\",\\\"status\\\":\\\"pending\\\"}]}\"}}]},\"finish_reason\":null}]}\n\n"))
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+			case 2:
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"d1\",\"type\":\"function\",\"function\":{\"name\":\"delegate_task\",\"arguments\":\"{\\\"role\\\":\\\"Repo Scanner\\\",\\\"prompt\\\":\\\"Check files\\\"}\"}}]},\"finish_reason\":null}]}\n\n"))
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+			default:
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Complete via subagent.\"},\"finish_reason\":null}]}\n\n"))
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+			}
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer llm.Close()
+
+	dir := t.TempDir()
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.PCBaseURL = llm.URL + "/v1"
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+
+	srv := New(cfg, store, "test-debug")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	reqBody, _ := json.Marshal(map[string]any{"message": "scan repo"})
+	resp, err := http.Post(ts.URL+"/api/chat/stream", "application/json", bytes.NewReader(reqBody))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("stream failed: err=%v resp=%v", err, resp)
+	}
+	defer resp.Body.Close()
+
+	buf := new(bytes.Buffer)
+	_, _ = buf.ReadFrom(resp.Body)
+	body := buf.String()
+	if !strings.Contains(body, `"type":"plan_steps"`) || !strings.Contains(body, "Subagent found main.go.") || !strings.Contains(body, `"type":"done"`) {
+		t.Fatalf("unexpected subagent/plan SSE output:\n%s", body)
+	}
+}

@@ -29,6 +29,7 @@ type Server struct {
 	store        *memory.Store
 	hub          *diag.Hub
 	prompts      *tools.PromptBroker
+	bg           *tools.BgManager
 	buildVariant string
 	mux          *http.ServeMux
 }
@@ -44,6 +45,7 @@ func New(cfg config.Config, store *memory.Store, buildVariant string) *Server {
 		store:        store,
 		hub:          hub,
 		prompts:      tools.NewPromptBroker(),
+		bg:           tools.NewBgManager(),
 		buildVariant: buildVariant,
 		mux:          http.NewServeMux(),
 	}
@@ -79,6 +81,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/docs", s.handleDocs)
 	s.mux.HandleFunc("POST /api/chat/stream", s.handleChatStream)
 	s.mux.HandleFunc("POST /api/prompt/respond", s.handlePromptRespond)
+	s.mux.HandleFunc("GET /api/shizuku/status", s.handleShizukuStatus)
+	s.mux.HandleFunc("POST /api/shizuku/request", s.handleShizukuRequest)
 	s.mux.HandleFunc("GET /api/diag/logs", s.handleDiagLogs)
 	s.mux.HandleFunc("POST /api/diag/log", s.handleDiagLogPost)
 	s.mux.HandleFunc("POST /api/diag/ui-state", s.handleDiagUIState)
@@ -116,11 +120,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		sanitized.TitaniumToken = "••••••"
 	}
 	sdk := tools.DetectSDK(cfg)
+	shiz := tools.GetShizukuStatus(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"config":    sanitized,
 		"probe":     probe,
 		"phone_sdk": sdk,
+		"shizuku":   shiz,
 	})
+}
+
+func (s *Server) handleShizukuStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, tools.GetShizukuStatus(r.Context()))
+}
+
+func (s *Server) handleShizukuRequest(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, tools.RequestShizukuPermission(r.Context()))
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
@@ -339,6 +353,7 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 			"sessions_count": len(s.store.ListSessions()),
 			"memory_items":   len(s.store.ListKnowledge(0)),
 			"phone_sdk":      tools.DetectSDK(cfg),
+			"shizuku":        tools.GetShizukuStatus(r.Context()),
 			"probe":          probe,
 		},
 	})
@@ -450,7 +465,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		}, 5*time.Minute)
 	}
 
-	if err := agent.RunTurnWithPrompt(ctx, cfg, s.store, &sess, req.Message, req.Images, req.Model, req.ApprovedCommands, promptFn, sendEvent); err != nil {
+	if err := agent.RunTurnWithPrompt(ctx, cfg, s.store, &sess, req.Message, req.Images, req.Model, req.ApprovedCommands, promptFn, s.bg, sendEvent); err != nil {
 		sendEvent(agent.Event{Type: "error", Text: err.Error()})
 	}
 }
