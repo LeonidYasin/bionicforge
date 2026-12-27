@@ -1,6 +1,8 @@
 package memory
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -35,5 +37,25 @@ func TestHybridKnowledgeSearchAndSessionRoundTrip(t *testing.T) {
 	loaded, err := st.LoadSession("ses_1")
 	if err != nil || loaded.Title != "Test Session" || len(loaded.Messages) != 1 {
 		t.Fatalf("failed round-trip load: %v %+v", err, loaded)
+	}
+
+	bdir := filepath.Join(t.TempDir(), "backup")
+	st.SetBackupDir(bdir)
+	sess.ID = "ses_backup"
+	if err := st.SaveSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate fresh install directory restoring from backup
+	st2, err := NewStore(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2.SetBackupDir(bdir)
+	restored, err := st2.LoadSession("ses_backup")
+	if err != nil || len(restored.Messages) != 1 || restored.Title != "Test Session" {
+		t.Fatalf("expected backup restore on fresh Store, got err=%v sess=%+v", err, restored)
+	}
+	if _, err := os.Stat(filepath.Join(bdir, "sessions", "ses_backup.json")); err != nil {
+		t.Fatalf("expected mirrored backup file: %v", err)
 	}
 }

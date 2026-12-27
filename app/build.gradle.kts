@@ -1,9 +1,22 @@
 import com.android.build.gradle.internal.api.BaseVariantOutputImpl
+import java.io.File
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val signingProps = Properties().apply {
+    val f = rootProject.file("signing.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val sharedKeystoreFile = listOfNotNull(
+    signingProps.getProperty("storeFile")?.let { File(it) },
+    File("/storage/emulated/0/AntigravityWorkspace/.secrets/bionicforge-debug.keystore"),
+    File("C:/projects/.keys/bionicforge-debug.keystore"),
+    File("${System.getProperty("user.home")}/.android/bionicforge-debug.keystore")
+).firstOrNull { it.exists() }
 
 android {
     namespace = "com.bionicforge.agent"
@@ -14,11 +27,22 @@ android {
         applicationId = "com.bionicforge.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.2.7"
+        versionCode = 20
+        versionName = "1.2.8"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    signingConfigs {
+        if (sharedKeystoreFile != null) {
+            create("sharedDebug") {
+                storeFile = sharedKeystoreFile
+                storePassword = signingProps.getProperty("storePassword", "android")
+                keyAlias = signingProps.getProperty("keyAlias", "androiddebugkey")
+                keyPassword = signingProps.getProperty("keyPassword", "android")
+            }
         }
     }
 
@@ -32,6 +56,7 @@ android {
         }
         debug {
             isDebuggable = true
+            signingConfigs.findByName("sharedDebug")?.let { signingConfig = it }
         }
     }
 

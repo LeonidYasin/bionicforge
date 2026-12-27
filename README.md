@@ -26,7 +26,7 @@
 
 Most mobile AI clients only stream text chat. Developer agent harnesses usually rely on desktop Node/Python runtimes, massive 15K-token system prompts that choke quantized local models, and no OS/PC bridge.
 
-| Capability | Typical Chat App | BionicForge (`v1.2.7`) |
+| Capability | Typical Chat App | BionicForge (`v1.2.8`) |
 |---|---|---|
 | **Runtime Architecture** | Cloud web wrapper | Native ARM64 Go core (`libbionicforge.so`) + Kotlin Foreground Service |
 | **Token Efficiency** | Bloated multi-KB tool prompts | `<600`-token prompt, `150`-line / `10 KB` bounded reads, `72%` auto-compaction |
@@ -62,7 +62,7 @@ flowchart LR
 
 ## Quick Start
 
-1. Download **`bionicforge-v1.2.7-debug.apk`** from [**Releases**](https://github.com/LeonidYasin/bionicforge/releases/latest) and install it on an ARM64 Android 8.0+ phone.
+1. Download **`bionicforge-v1.2.8-debug.apk`** from [**Releases**](https://github.com/LeonidYasin/bionicforge/releases/latest) and install it on an ARM64 Android 8.0+ phone.
 2. Open **Nodes → Routing & SSH Settings**:
    - Point **PC Base URL** to your LAN LLM server (e.g., `http://192.168.0.50:8080/v1`), or **Phone Base URL** to `EdgeBridge AI` (`http://127.0.0.1:8080/v1`).
    - Optionally generate/copy your **Ed25519 SSH public key** to your PC's `authorized_keys` for remote builds.

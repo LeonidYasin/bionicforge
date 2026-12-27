@@ -16,7 +16,7 @@ BionicForge — автономное Android-приложение (com.bionicfor
 1. **Автономная сборка Android APK прямо на смартфоне (Offline Phone SDK v1.1.0)**:
    - Внутри APK уже упакованы нативные ARM64 aapt, zipalign, а также ecj.jar (Eclipse JDT Java 1.8), d8.jar (DEX), apksigner.jar (v2/v3-подпись) и android-35/android.jar для запуска через системный ART (dalvikvm64) без Termux, OpenJDK и ПК.
    - Инструменты android_init_project и android_build_apk создают каркас Java Android-проекта и собирают/подписывают рабочий .apk в один вызов.
-   - Для сложных Kotlin/Gradle/C++ проектов агент автоматически использует сборку на ПК через pc_ssh.
+   - Для сложных Kotlin/Gradle/C++ проектов агент автоматически использует сборку на ПК через pc_ssh; для самообновления BionicForge следует регламенту bionicforge-self-ops (единый keystore и обязательный инкремент versionCode).
 2. **Экономный агентный цикл и динамический бюджет шагов**:
    - Системный промпт <600 токенов, лимитированное чтение файлов (150 строк / 10 КБ), точечный edit_file, защита от зацикливания (Loop Guard), автокомпактизация на ~72% окна активной модели.
    - Динамический бюджет шагов растёт при реальном прогрессе, а не обрывается жёстко на 16 шагах.
@@ -41,7 +41,7 @@ BionicForge — автономное Android-приложение (com.bionicfor
 - Исходный код движка: /storage/emulated/0/AntigravityWorkspace/bionicforge/engine
 - Нативная библиотека и утилиты в APK: lib/arm64-v8a/lib{bionicforge,aapt_bin,zipalign_bin,png16,c++_shared}.so
 - SDK-инструменты: assets/sdk/ → ${filesDir}/bionicforge/sdk/{ecj.jar,d8.jar,apksigner.jar,android.jar}
-- Конфигурация, ключи и сессии: ${filesDir}/bionicforge/ (config.json, ssh_id_ed25519, android_debug.pk8, knowledge.json, sessions/)
+- Конфигурация, ключи и сессии: ${filesDir}/bionicforge/ (config.json, ssh_id_ed25519, android_debug.pk8, knowledge.json, sessions/) + авто-резервная копия чатов в /storage/emulated/0/Documents/BionicForgeBackup/sessions/.
 `)
 }
 

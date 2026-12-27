@@ -9,6 +9,8 @@ local.properties
 *.aab
 *.keystore
 *.jks
+signing.properties
+.secrets/
 engine/bionicforge
 engine/data/
 .DS_Store

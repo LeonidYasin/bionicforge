@@ -72,6 +72,7 @@ func runServe(args []string) {
 		fmt.Fprintf(os.Stderr, "memory store error: %v\n", err)
 		os.Exit(1)
 	}
+	store.SetBackupDir("/storage/emulated/0/Documents/BionicForgeBackup")
 
 	srv := server.New(cfg, store, *variant)
 	httpSrv := &http.Server{
@@ -124,6 +125,7 @@ func runAsk(args []string) {
 		fmt.Fprintf(os.Stderr, "memory store error: %v\n", err)
 		os.Exit(1)
 	}
+	store.SetBackupDir("/storage/emulated/0/Documents/BionicForgeBackup")
 
 	sess := &memory.Session{Workspace: cfg.WorkspaceDir}
 	err = agent.RunTurn(context.Background(), cfg, store, sess, prompt, nil, *model, map[string]bool{}, func(ev agent.Event) {

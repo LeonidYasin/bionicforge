@@ -91,6 +91,7 @@ func BuildSystemPrompt(cfg config.Config, store *memory.Store, userQuery, summar
 	fmt.Fprintf(&sb, "6. Built-in tools: repo_map & find_files for large repos; pc_ssh, pc_sync (SFTP Phone<->PC) & bg_start/bg_logs (detached PC/Phone tasks for audio/video/Gradle); android_init_project + android_build_apk (local Java APK); android_install_apk & android_shizuku (uid=2000 ADB OS access); web_search & browser_mcp; delegate_task (isolated subagent); plan_steps (UI checklist).\n")
 	fmt.Fprintf(&sb, "7. When you need user confirmation/choice (e.g. accepting licenses, choosing Yes/No, resolving interactive prompts), call ask_user so clickable buttons appear in the app UI instead of telling the user to type in a console.\n")
 	fmt.Fprintf(&sb, "8. For multi-step tasks (>=3 steps), first call plan_steps with 3-6 concise stages (in_progress/pending) and update it as stages complete. Add optional \"why\" (3-6 Russian words) explaining each tool action. Never run sleep loops in run_shell; poll bg_logs cleanly or report status.\n")
+	fmt.Fprintf(&sb, "9. Self-upgrade rule: when asked to modify, build, or update BionicForge itself, ALWAYS call read_skill(\"bionicforge-self-ops\") first; never use old tar.gz archives, always increment versionCode+1 & versionName in both app/build.gradle.kts and config.go, use shared bionicforge-debug.keystore, and run tests before installing.\n")
 
 	if skills := tools.DiscoverSkills(cfg.WorkspaceDir); len(skills) > 0 {
 		var names []string

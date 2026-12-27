@@ -64,11 +64,12 @@ type SearchResult struct {
 }
 
 type Store struct {
-	mu       sync.RWMutex
-	baseDir  string
-	embedURL string
-	client   *http.Client
-	items    []KnowledgeItem
+	mu        sync.RWMutex
+	baseDir   string
+	backupDir string
+	embedURL  string
+	client    *http.Client
+	items     []KnowledgeItem
 }
 
 func NewStore(dataDir, embedURL string) (*Store, error) {
@@ -88,6 +89,52 @@ func (s *Store) SetEmbedURL(u string) {
 	s.mu.Lock()
 	s.embedURL = strings.TrimRight(u, "/")
 	s.mu.Unlock()
+}
+
+func (s *Store) SetBackupDir(dir string) {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(clean, "sessions"), 0o700); err != nil {
+		return
+	}
+	s.mu.Lock()
+	s.backupDir = clean
+	s.mu.Unlock()
+	_ = s.RestoreFromBackup()
+}
+
+func (s *Store) RestoreFromBackup() int {
+	s.mu.Lock()
+	bdir := s.backupDir
+	base := s.baseDir
+	s.mu.Unlock()
+	if bdir == "" {
+		return 0
+	}
+	srcDir := filepath.Join(bdir, "sessions")
+	dstDir := filepath.Join(base, "sessions")
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return 0
+	}
+	restored := 0
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") || strings.HasSuffix(e.Name(), ".tmp") {
+			continue
+		}
+		dstPath := filepath.Join(dstDir, e.Name())
+		if _, err := os.Stat(dstPath); err == nil {
+			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(srcDir, e.Name())); err == nil && len(raw) > 2 {
+			if os.WriteFile(dstPath, raw, 0o600) == nil {
+				restored++
+			}
+		}
+	}
+	return restored
 }
 
 func (s *Store) knowledgePath() string {
@@ -374,7 +421,15 @@ func (s *Store) SaveSession(sess Session) error {
 	if err := os.WriteFile(p+".tmp", raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(p+".tmp", p)
+	if err := os.Rename(p+".tmp", p); err != nil {
+		return err
+	}
+	if s.backupDir != "" {
+		bp := filepath.Join(s.backupDir, "sessions", filepath.Base(p))
+		_ = os.WriteFile(bp+".tmp", raw, 0o600)
+		_ = os.Rename(bp+".tmp", bp)
+	}
+	return nil
 }
 
 func (s *Store) LoadSession(id string) (Session, error) {
