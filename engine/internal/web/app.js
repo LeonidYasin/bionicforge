@@ -433,18 +433,25 @@
 
   async function loadSession(id) {
     if (!id) return;
+    let res;
     try {
-      const res = await api(`/api/sessions/${encodeURIComponent(id)}`);
-      const sess = res.session;
-      state.sessionId = sess.id;
-      localStorage.setItem('bf_session_id', sess.id);
-      renderSessionMessages(sess);
-      updateMeter(res.tokens || 0, res.window || 16384);
-      renderSessionList();
-    } catch (_) {
+      res = await api(`/api/sessions/${encodeURIComponent(id)}`);
+    } catch (err) {
+      sendDiagLog('warn', `loadSession fetch failed (${id}): ${err.message}`);
       state.sessionId = '';
       localStorage.removeItem('bf_session_id');
+      return;
     }
+    const sess = res.session;
+    state.sessionId = sess.id;
+    localStorage.setItem('bf_session_id', sess.id);
+    try {
+      renderSessionMessages(sess);
+    } catch (err) {
+      sendDiagLog('error', `renderSessionMessages failed (${id}): ${err.message}`);
+    }
+    updateMeter(res.tokens || 0, res.window || 16384);
+    renderSessionList();
   }
 
   function updateMeter(tokens, windowSize) {
@@ -782,7 +789,7 @@
           const isErr = /^(exit=|error:|SSH auth|SSH dial|Blocked by Watchdog|Error: invalid|⏹ Выполнение прервано)/i.test(outText.trim());
           const desc = det.dataset.toolDesc || entry?.desc || det.dataset.toolName || 'шаг';
           updateToolSummary(det, isErr ? '✗' : '✓', desc, isErr ? 'err' : '');
-          attachApkButtons(currentCard, timeline, outText);
+          attachApkButtons(currentCard, currentCard.querySelector('.timeline'), outText);
           compactToolTimeline(currentCard);
         }
       }
