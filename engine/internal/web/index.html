@@ -10,18 +10,21 @@
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <button type="button" id="btn-drawer" class="icon-btn" aria-label="Открыть меню и сессии" aria-controls="app-drawer">
+      <button type="button" id="btn-drawer" class="icon-btn" aria-label="Открыть чаты и сессии" aria-controls="app-drawer">
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3V6m0 5h18v2H3v-2m0 5h18v2H3v-2Z"/></svg>
       </button>
       <div class="brand">
         <strong>BionicForge</strong>
-        <span id="status-subtitle" class="sub">Определение узлов...</span>
+        <button type="button" id="btn-nodes" class="nodes-trigger" popovertarget="nodes-popover" aria-label="Показать состояние узлов и SDK">
+          <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+          <span id="status-subtitle" class="sub">проверка узлов…</span>
+        </button>
       </div>
     </div>
 
     <div class="topbar-right">
       <select id="model-select" class="compact-select" aria-label="Активная модель">
-        <option value="auto">Auto Route (PC → Phone)</option>
+        <option value="auto">Auto</option>
       </select>
       <button type="button" id="btn-compact" class="chip-btn" title="Сжать контекст">
         <span id="ctx-meter">0%</span>
@@ -32,12 +35,22 @@
     </div>
   </header>
 
-  <div class="status-strip" id="status-strip" aria-live="polite">
-    <span class="pill" id="pill-pc">PC: проверка…</span>
-    <span class="pill" id="pill-sdk">Phone SDK: …</span>
-    <span class="pill" id="pill-phone">Phone LLM: проверка…</span>
-    <span class="pill" id="pill-mcp">MCP: проверка…</span>
-    <span class="pill" id="pill-ws">WS: —</span>
+  <div id="nodes-popover" popover class="nodes-popover" aria-label="Состояние узлов и инструментов">
+    <div class="nodes-popover-head">
+      <strong>Узлы и среда</strong>
+      <button type="button" class="close-btn" popovertarget="nodes-popover" popovertargetaction="hide" aria-label="Закрыть">✕</button>
+    </div>
+    <div class="nodes-pills">
+      <span class="pill" id="pill-pc">PC: проверка…</span>
+      <span class="pill" id="pill-sdk">Phone SDK: …</span>
+      <span class="pill" id="pill-phone">Phone LLM: проверка…</span>
+      <span class="pill" id="pill-mcp">MCP: проверка…</span>
+      <span class="pill" id="pill-ws">WS: —</span>
+    </div>
+    <div class="nodes-popover-actions">
+      <button type="button" class="chip-btn" data-open="dlg-settings">Настройки роутинга и SSH</button>
+      <button type="button" class="chip-btn" data-open="dlg-diag">Диагностика</button>
+    </div>
   </div>
 
   <main id="chat-main" class="chat-main">
@@ -75,26 +88,18 @@
   </footer>
 
   <!-- Slide-out Navigation Drawer Dialog (modern-web-guidance: horizontal scroll-snap dialog) -->
-  <dialog id="app-drawer" class="Drawer" closedby="any" aria-label="Сессии и навигация">
+  <dialog id="app-drawer" class="Drawer" closedby="any" aria-label="Чаты и сессии">
     <div class="Drawer-scroll">
-      <nav class="Drawer-panel" aria-label="Навигация">
+      <nav class="Drawer-panel" aria-label="Сессии">
         <div class="drawer-head">
-          <strong>Сессии</strong>
-          <button type="button" id="btn-new-session" class="chip-btn primary">+ Новая</button>
+          <strong>Чаты и сессии</strong>
+          <button type="button" id="btn-new-session" class="chip-btn primary">+ Новый</button>
         </div>
 
         <ul id="session-list" class="session-list"></ul>
 
         <div class="drawer-divider"></div>
-        <div class="drawer-section-title">Система и инструменты</div>
-        <div class="drawer-actions">
-          <button type="button" data-open="dlg-settings">Настройки роутинга и SSH</button>
-          <button type="button" data-open="dlg-memory">Память и уроки (RAG)</button>
-          <button type="button" data-open="dlg-diag">Диагностика и логи</button>
-          <button type="button" data-open="dlg-readme">README проекта</button>
-          <button type="button" data-open="dlg-help">Справка</button>
-          <button type="button" data-open="dlg-about">О программе</button>
-        </div>
+        <div id="drawer-ws-note" class="drawer-ws-note">Workspace: —</div>
       </nav>
       <div class="Drawer-backdrop" data-close-drawer tabindex="-1" aria-hidden="true"></div>
     </div>

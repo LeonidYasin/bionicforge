@@ -23,6 +23,9 @@
     ctxMeter: document.getElementById('ctx-meter'),
     modelSelect: document.getElementById('model-select'),
     subtitle: document.getElementById('status-subtitle'),
+    statusDot: document.getElementById('status-dot'),
+    nodesPopover: document.getElementById('nodes-popover'),
+    drawerWsNote: document.getElementById('drawer-ws-note'),
     pillPC: document.getElementById('pill-pc'),
     pillSDK: document.getElementById('pill-sdk'),
     pillPhone: document.getElementById('pill-phone'),
@@ -76,6 +79,13 @@
   function openModal(id) {
     closeDrawer();
     closeModal('dlg-sysmenu');
+    if (els.nodesPopover) {
+      if (typeof els.nodesPopover.hidePopover === 'function' && els.nodesPopover.matches(':popover-open')) {
+        els.nodesPopover.hidePopover();
+      } else {
+        els.nodesPopover.classList.remove(':popover-open');
+      }
+    }
     const dlg = document.getElementById(id);
     if (!dlg) return;
     if (id === 'dlg-settings') loadSettingsIntoForm();
@@ -302,13 +312,22 @@
 
       const wsName = (st.config?.workspace_dir || '').split('/').filter(Boolean).pop() || '—';
       els.pillWS.textContent = `WS: ${wsName}`;
+      if (els.drawerWsNote) {
+        els.drawerWsNote.textContent = `Workspace: ${st.config?.workspace_dir || wsName}`;
+      }
 
-      els.subtitle.textContent = probe.pc_online
-        ? `GPU ПК (${probe.pc_active_model || 'ready'})`
-        : (probe.phone_online ? 'Локально на смартфоне' : 'Автороутинг ожидает узел');
+      const badges = [];
+      if (probe.pc_online) badges.push(`PC: ${shortModelLabel(probe.pc_active_model) || 'ON'}`);
+      else if (probe.phone_online) badges.push('Phone LLM');
+      if (sdk.Ready) badges.push('SDK');
+      if (mcps.length) badges.push(mcps.join('+'));
+      if (els.statusDot) {
+        els.statusDot.className = `status-dot ${(probe.pc_online || probe.phone_online) ? 'ok' : ''}`;
+      }
+      els.subtitle.textContent = badges.length ? badges.join(' · ') : 'Ожидание узла · нажмите';
 
       const curVal = els.modelSelect.value || st.config?.active_model || 'auto';
-      const opts = ['<option value="auto">Auto Route (PC → Phone)</option>'];
+      const opts = ['<option value="auto">Auto</option>'];
       for (const m of (probe.models || [])) {
         const ctxK = Math.round((m.context_window || 8192) / 1024);
         const vis = m.vision ? ' · Vision' : '';
@@ -445,7 +464,6 @@
       <div class="timeline"></div>
       <div class="tools-wrap"></div>
       <div class="msg-body"></div>
-      <div class="card-live-foot" hidden><span class="pulse-dot" aria-hidden="true"></span><span class="live-foot-text"></span></div>
     `;
     return card;
   }
@@ -789,15 +807,6 @@
     const traceDet = card.querySelector('.trace-box');
     const traceSum = traceDet.querySelector('summary');
     const tracePre = card.querySelector('.reasoning-pre');
-    const cardFoot = card.querySelector('.card-live-foot');
-    const cardFootText = card.querySelector('.live-foot-text');
-    const setCardStep = (txt) => {
-      if (!cardFoot) return;
-      cardFoot.hidden = !txt;
-      if (txt) cardFootText.textContent = txt;
-    };
-    setCardStep('Подключаюсь к модели…');
-
     let stepContent = '';
     let allContent = '';
     let activeToolDet = null;
@@ -841,7 +850,6 @@
               const sm = shortModelLabel(ev.model);
               metaEl.textContent = sm;
               setTurnStatus(true, `${sm || 'Модель'} обрабатывает запрос…`);
-              setCardStep('Генерация ответа…');
               updateMeter(ev.tokens || 0, ev.window || 16384);
             } else if (ev.type === 'compacted') {
               const info = document.createElement('div');
@@ -854,7 +862,6 @@
               traceSum.textContent = `Размышления (шаг ${ev.step || currentStep}…)`;
               tracePre.textContent += ev.text || '';
               setTurnStatus(true, `Шаг ${ev.step || currentStep}: размышляет…`);
-              setCardStep(`Шаг ${ev.step || currentStep}: размышляет…`);
             } else if (ev.type === 'content') {
               if (!traceDet.hidden) traceSum.textContent = 'Размышления ✓';
               if (!activeBody) {
@@ -867,7 +874,6 @@
               card.dataset.rawText = allContent;
               activeBody.innerHTML = renderRichText(stepContent);
               setTurnStatus(true, 'Печатает ответ…');
-              setCardStep('Печатает ответ…');
               scrollFollow(card);
             } else if (ev.type === 'tool_start') {
               if (!traceDet.hidden) traceSum.textContent = 'Размышления ✓';
@@ -888,7 +894,6 @@
               updateToolSummary(activeToolDet, '⏳', ev.tool, brief, 'running');
               const lbl = `Шаг ${currentStep}: ${ev.tool}${brief ? ' · ' + brief : ''}…`;
               setTurnStatus(true, lbl);
-              setCardStep(lbl);
               scrollFollow(card);
             } else if (ev.type === 'tool_end') {
               if (activeToolDet) {
@@ -899,14 +904,11 @@
               }
               activeToolDet = null;
               setTurnStatus(true, `Шаг ${currentStep} завершён — следующий шаг модели…`);
-              setCardStep(`Шаг ${currentStep} завершён — модель решает дальше…`);
             } else if (ev.type === 'approval_required') {
               setTurnStatus(true, 'Ожидает подтверждения команды…');
-              setCardStep('Ожидает подтверждения команды…');
               openApprovalModal(ev.command);
             } else if (ev.type === 'user_prompt') {
               setTurnStatus(true, `${ev.title || 'Ожидается ответ'}…`);
-              setCardStep('Ожидает выбора пользователя в окне…');
               openUserPromptModal(ev, card);
             } else if (ev.type === 'error') {
               const errBox = document.createElement('div');
@@ -915,7 +917,6 @@
               card.appendChild(errBox);
             } else if (ev.type === 'done') {
               if (!traceDet.hidden) traceSum.textContent = 'Размышления ✓';
-              setCardStep('');
               const sec = Math.max(1, Math.round((Date.now() - turnStartedAt) / 1000));
               metaEl.textContent = `${metaEl.textContent || shortModelLabel(ev.model) || ''} · ✓ ${sec}с`;
               if (allContent.includes('Достигнут лимит шагов')) {
@@ -943,7 +944,6 @@
       state.streaming = false;
       turnStartedAt = 0;
       setTurnStatus(false);
-      setCardStep('');
       els.btnSend.hidden = false;
       els.btnStop.hidden = true;
       state.abortCtrl = null;
@@ -1325,6 +1325,17 @@
     window.scrollTo(0, 0);
     updateScrollFab();
   });
+
+  // Offline popover fallback for older WebViews lacking native Popover API
+  if (!Object.hasOwn(HTMLElement.prototype, 'popover') && els.nodesPopover) {
+    document.querySelectorAll('[popovertarget="nodes-popover"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.getAttribute('popovertargetaction');
+        if (act === 'hide') els.nodesPopover.classList.remove(':popover-open');
+        else els.nodesPopover.classList.toggle(':popover-open');
+      });
+    });
+  }
 
   // Boot
   refreshStatus().then(pushUIState);
