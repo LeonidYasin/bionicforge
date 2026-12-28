@@ -1501,6 +1501,40 @@
     els.settingsMsg.hidden = false;
   });
 
+  function renderCloudModelPicker() {
+    const picker = document.getElementById('cloud-model-picker');
+    const wrap = document.getElementById('cloud-picker-wrap');
+    if (!picker || !wrap) return;
+    const onlyFree = Boolean(document.getElementById('cloud-only-free')?.checked);
+    const sortMode = document.getElementById('cloud-model-sort')?.value || 'free';
+    const q = (document.getElementById('cloud-model-search')?.value || '').trim().toLowerCase();
+    let list = (state.cloudCatalog || []).filter((m) => {
+      if (onlyFree && !m.model_id.endsWith(':free') && m.model_id !== 'openrouter/free') return false;
+      if (q && !m.model_id.toLowerCase().includes(q) && !(m.name || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+    list = [...list].sort((a, b) => {
+      if (sortMode === 'ctx') return (b.context_window || 0) - (a.context_window || 0);
+      if (sortMode === 'provider') return a.model_id.localeCompare(b.model_id);
+      const fa = a.model_id.endsWith(':free') || a.model_id === 'openrouter/free' ? 0 : 1;
+      const fb = b.model_id.endsWith(':free') || b.model_id === 'openrouter/free' ? 0 : 1;
+      if (fa !== fb) return fa - fb;
+      return a.model_id.localeCompare(b.model_id);
+    });
+    picker.innerHTML = `<option value="">— показано ${list.length} моделей (выберите) —</option>` +
+      list.map((m) => {
+        const ctxK = Math.round((m.context_window || 8192) / 1024);
+        const vis = m.vision ? ' · Vision' : '';
+        const free = (m.model_id.endsWith(':free') || m.model_id === 'openrouter/free') ? ' [FREE]' : '';
+        return `<option value="${escapeHTML(m.model_id)}">${escapeHTML(m.model_id)}${free} (${ctxK}K${vis})</option>`;
+      }).join('');
+    wrap.hidden = false;
+  }
+
+  document.getElementById('cloud-only-free')?.addEventListener('change', renderCloudModelPicker);
+  document.getElementById('cloud-model-sort')?.addEventListener('change', renderCloudModelPicker);
+  document.getElementById('cloud-model-search')?.addEventListener('input', renderCloudModelPicker);
+
   document.getElementById('btn-fetch-cloud-models')?.addEventListener('click', async () => {
     const base = els.settingsForm.elements.namedItem('cloud_base_url')?.value || '';
     const key = els.settingsForm.elements.namedItem('cloud_key')?.value || '';
@@ -1512,17 +1546,10 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cloud_base_url: base, cloud_key: key })
       });
-      const models = res.models || [];
+      state.cloudCatalog = res.models || [];
+      renderCloudModelPicker();
       const picker = document.getElementById('cloud-model-picker');
-      const wrap = document.getElementById('cloud-picker-wrap');
-      if (picker && wrap) {
-        picker.innerHTML = '<option value="">— выберите модель для добавления —</option>' +
-          models.map((m) => {
-            const ctxK = Math.round((m.context_window || 8192) / 1024);
-            const vis = m.vision ? ' · Vision' : '';
-            return `<option value="${escapeHTML(m.model_id)}">${escapeHTML(m.model_id)} (${ctxK}K${vis})</option>`;
-          }).join('');
-        wrap.hidden = false;
+      if (picker) {
         picker.onchange = () => {
           const val = picker.value;
           if (!val) return;
@@ -1533,7 +1560,7 @@
           inp.value = existing.join(', ');
         };
       }
-      els.settingsMsg.textContent = `Загружено моделей: ${models.length}. Выберите из списка и нажмите «Сохранить».`;
+      els.settingsMsg.textContent = `Загружено моделей: ${state.cloudCatalog.length}. Фильтруйте (:free / провайдер), выберите нужные и нажмите «Сохранить».`;
     } catch (err) {
       els.settingsMsg.textContent = `Ошибка загрузки моделей: ${err.message}`;
     }

@@ -371,15 +371,39 @@ func ProbeAll(cfg config.Config, titaniumToken string) ProbeReport {
 	return rep
 }
 
-// FetchCloudModels queries <baseURL>/models (OpenRouter / OpenAI-compatible) and returns discovered models,
-// sorting :free models first so users can pick free/paid endpoints without memorizing IDs.
+var (
+	cloudModelsCacheMu   sync.Mutex
+	cloudModelsCacheURL  string
+	cloudModelsCacheList []ModelInfo
+	cloudModelsCacheAt   time.Time
+)
+
+// FetchCloudModels queries <baseURL>/models (OpenRouter / OpenAI-compatible) with a 5-minute TTL cache
+// and stale-on-error fallback so models never flicker/disappear on slow polls.
 func FetchCloudModels(baseURL, apiKey string) ([]ModelInfo, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		return nil, fmt.Errorf("cloud_base_url is empty")
 	}
+	cloudModelsCacheMu.Lock()
+	if cloudModelsCacheURL == base && len(cloudModelsCacheList) > 0 && time.Since(cloudModelsCacheAt) < 5*time.Minute {
+		cp := make([]ModelInfo, len(cloudModelsCacheList))
+		copy(cp, cloudModelsCacheList)
+		cloudModelsCacheMu.Unlock()
+		return cp, nil
+	}
+	stale := []ModelInfo(nil)
+	if cloudModelsCacheURL == base && len(cloudModelsCacheList) > 0 {
+		stale = make([]ModelInfo, len(cloudModelsCacheList))
+		copy(stale, cloudModelsCacheList)
+	}
+	cloudModelsCacheMu.Unlock()
+
 	req, err := http.NewRequest("GET", base+"/models", nil)
 	if err != nil {
+		if len(stale) > 0 {
+			return stale, nil
+		}
 		return nil, err
 	}
 	if strings.TrimSpace(apiKey) != "" {
@@ -389,14 +413,20 @@ func FetchCloudModels(baseURL, apiKey string) ([]ModelInfo, error) {
 		req.Header.Set("HTTP-Referer", "https://github.com/LeonidYasin/bionicforge")
 		req.Header.Set("X-Title", "BionicForge")
 	}
-	c := &http.Client{Timeout: 5 * time.Second}
+	c := &http.Client{Timeout: 10 * time.Second}
 	resp, err := c.Do(req)
 	if err != nil {
+		if len(stale) > 0 {
+			return stale, nil
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if len(stale) > 0 {
+			return stale, nil
+		}
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var parsed struct {
@@ -453,6 +483,12 @@ func FetchCloudModels(baseURL, apiKey string) ([]ModelInfo, error) {
 		}
 		return out[i].ModelID < out[j].ModelID
 	})
+	cloudModelsCacheMu.Lock()
+	cloudModelsCacheURL = base
+	cloudModelsCacheList = make([]ModelInfo, len(out))
+	copy(cloudModelsCacheList, out)
+	cloudModelsCacheAt = time.Now()
+	cloudModelsCacheMu.Unlock()
 	return out, nil
 }
 

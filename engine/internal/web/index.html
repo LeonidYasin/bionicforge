@@ -174,9 +174,27 @@
       <div class="row-actions">
         <button type="button" id="btn-fetch-cloud-models" class="chip-btn">Загрузить список моделей Cloud/OpenRouter</button>
       </div>
-      <label id="cloud-picker-wrap" hidden>Выбрать модель из каталога (добавится в Cloud Model ID)
-        <select id="cloud-model-picker"></select>
-      </label>
+      <div id="cloud-picker-wrap" hidden>
+        <div class="two-col">
+          <label class="checkbox-row" for="cloud-only-free">
+            <input id="cloud-only-free" type="checkbox">
+            <span>Только бесплатные (:free)</span>
+          </label>
+          <label for="cloud-model-sort">Сортировка
+            <select id="cloud-model-sort">
+              <option value="free">Сначала :free</option>
+              <option value="provider">По провайдеру (A–Z)</option>
+              <option value="ctx">По контексту</option>
+            </select>
+          </label>
+        </div>
+        <label for="cloud-model-search">Поиск (провайдер или модель)
+          <input id="cloud-model-search" type="search" placeholder="qwen, deepseek, google, free..." autocorrect="off" autocapitalize="none">
+        </label>
+        <label for="cloud-model-picker">Выбрать модель из каталога (добавится в Cloud Model ID)
+          <select id="cloud-model-picker"></select>
+        </label>
+      </div>
       <div class="two-col">
         <label>SSH Host:Port
           <input type="text" name="ssh_host" placeholder="192.168.0.50:22">
