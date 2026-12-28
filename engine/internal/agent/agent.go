@@ -468,32 +468,19 @@ func RunTurnWithPrompt(
 			}
 		}
 
-		res, err := router.StreamChat(ctx, target, req, func(d router.Delta) {
+		emitDelta := func(d router.Delta) {
 			if d.Reasoning != "" {
 				emit(Event{Type: "reasoning", Text: d.Reasoning, Step: step})
 			}
 			if d.Content != "" {
 				emit(Event{Type: "content", Text: d.Content, Step: step})
 			}
-		})
-		if err != nil && target.Backend == "cloud" && strings.Contains(strings.ToLower(target.BaseURL), "openrouter.ai") &&
-			(strings.Contains(err.Error(), "HTTP 429") || strings.Contains(err.Error(), "HTTP 404")) &&
-			target.ModelID != "openrouter/free" && strings.HasSuffix(target.ModelID, ":free") {
-			fbTarget := target
-			fbTarget.ModelID = "openrouter/free"
-			req.Model = fbTarget.ModelID
-			emit(Event{Type: "reasoning", Text: fmt.Sprintf("[OpenRouter %s → переключение на openrouter/free…]\n", target.ModelID), Step: step})
-			if fbRes, fbErr := router.StreamChat(ctx, fbTarget, req, func(d router.Delta) {
-				if d.Reasoning != "" {
-					emit(Event{Type: "reasoning", Text: d.Reasoning, Step: step})
-				}
-				if d.Content != "" {
-					emit(Event{Type: "content", Text: d.Content, Step: step})
-				}
-			}); fbErr == nil {
-				res = fbRes
-				err = nil
-			}
+		}
+		res, usedTarget, err := streamWithResilience(ctx, cfg, rep, target, req, step, emit, emitDelta)
+		if usedTarget.ModelID != "" && usedTarget.ModelID != target.ModelID {
+			target = usedTarget
+			sess.Model = target.Backend + "/" + target.ModelID
+			saveNow()
 		}
 		if err != nil {
 			persistStreamErr(res, err)
@@ -786,6 +773,73 @@ func capStr(s string, max int) string {
 
 func WorkspaceName(ws string) string {
 	return filepath.Base(ws)
+}
+
+var vpnRetryDelays = []time.Duration{4 * time.Second, 8 * time.Second}
+
+func streamWithResilience(
+	ctx context.Context,
+	cfg config.Config,
+	rep router.ProbeReport,
+	target router.Target,
+	req router.ChatRequest,
+	step int,
+	emit func(Event),
+	onDelta func(router.Delta),
+) (router.StreamResult, router.Target, error) {
+	cur := target
+	tried := map[string]bool{cur.ModelID: true}
+	const maxModelSwitches = 4
+	switches := 0
+	vpnRetries := 0
+
+	for {
+		req.Model = cur.ModelID
+		res, err := router.StreamChat(ctx, cur, req, onDelta)
+		if err == nil {
+			return res, cur, nil
+		}
+		if ctx.Err() != nil {
+			return res, cur, err
+		}
+		isVPN, isAccess := router.ClassifyStreamError(err)
+		if isVPN && vpnRetries < len(vpnRetryDelays) {
+			wait := vpnRetryDelays[vpnRetries]
+			vpnRetries++
+			emit(Event{
+				Type: "reasoning",
+				Text: fmt.Sprintf("[Сеть/VPN (%s) → повтор через %s…]\n", capStr(err.Error(), 90), wait.Round(time.Second)),
+				Step: step,
+			})
+			select {
+			case <-time.After(wait):
+				continue
+			case <-ctx.Done():
+				return res, cur, ctx.Err()
+			}
+		}
+		allowFailover := cur.Backend == "cloud" && (cfg.CloudAutoBestFree || strings.HasSuffix(cur.ModelID, ":free") || cur.ModelID == "openrouter/free")
+		if isAccess && allowFailover && switches < maxModelSwitches {
+			cands := router.FreeFallbackCandidates(rep, cur.ModelID, tried)
+			if len(cands) > 0 {
+				next := cands[0]
+				tried[next.ModelID] = true
+				switches++
+				prevID := cur.ModelID
+				cur.ModelID = next.ModelID
+				if next.ContextWindow > 0 {
+					cur.ContextWindow = next.ContextWindow
+				}
+				emit(Event{
+					Type: "reasoning",
+					Text: fmt.Sprintf("[OpenRouter %s (%s) → %s (AI %.1f)…]\n", prevID, capStr(err.Error(), 60), cur.ModelID, next.IntelligenceScore),
+					Step: step,
+				})
+				continue
+			}
+		}
+		return res, cur, err
+	}
 }
 
 func distillRecoveryLesson(store *memory.Store, ws, userGoal string, trace []stepTraceItem) {

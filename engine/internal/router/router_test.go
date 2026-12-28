@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -169,5 +170,51 @@ func TestStreamChatCloudNormalizesOffToNoneAndStripsUnsupportedEffort(t *testing
 	}
 	if len(seen) != 2 || seen[0] != "none" || seen[1] != "" {
 		t.Fatalf("expected [none, \"\"], got %v", seen)
+	}
+}
+
+func TestOpenRouterIntelligenceRankingAndErrorClassification(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"liquid/lfm-3-1.7b:free","context_length":262144,"supported_parameters":["tools"],"benchmarks":{"artificial_analysis":{}}},
+			{"id":"z-ai/glm-5.3:free","context_length":1048576,"supported_parameters":["tools"],"benchmarks":{"artificial_analysis":{"coding_agent_index":40}}},
+			{"id":"nvidia/nemotron-3-ultra-550b-a55b:free","context_length":1000000,"supported_parameters":["tools"],"benchmarks":{"artificial_analysis":{"finance_and_accounting_index":25}}},
+			{"id":"anthropic/claude-opus-4","context_length":200000,"supported_parameters":["tools"],"benchmarks":{"artificial_analysis":{"intelligence_index":80}}}
+		]}`))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default(t.TempDir())
+	cfg.PCBaseURL = ""
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+	cfg.CloudBaseURL = srv.URL + "/v1"
+	cfg.CloudKey = "sk-or-test"
+	cfg.CloudModel = ""
+	cfg.CloudAutoBestFree = true
+
+	rep := ProbeAll(cfg, "")
+	if len(rep.Models) < 3 {
+		t.Fatalf("expected >=3 models, got %+v", rep.Models)
+	}
+	if rep.Models[0].ModelID != "z-ai/glm-5.3:free" && rep.Models[0].ModelID != "nvidia/nemotron-3-ultra-550b-a55b:free" {
+		t.Fatalf("expected top free model ranked before 1.7B, got %+v", rep.Models)
+	}
+	if rep.Models[2].ModelID != "liquid/lfm-3-1.7b:free" {
+		t.Fatalf("expected 1.7b ranked below glm-5.3 and 550b, got %+v", rep.Models)
+	}
+	tgt, err := ResolveTarget(cfg, rep, "auto", false)
+	if err != nil || !strings.HasSuffix(tgt.ModelID, ":free") {
+		t.Fatalf("expected auto to pick top free model, got %+v err=%v", tgt, err)
+	}
+
+	vpn, acc := ClassifyStreamError(fmt.Errorf(`HTTP 403 from m: {"error":"Access denied by security policy."}`))
+	if !vpn || acc {
+		t.Fatalf("security policy 403 must classify as VPN/geo block, got vpn=%v acc=%v", vpn, acc)
+	}
+	vpn2, acc2 := ClassifyStreamError(fmt.Errorf(`HTTP 429 from m: rate-limited upstream`))
+	if vpn2 || !acc2 {
+		t.Fatalf("429 must classify as OpenRouter access failover, got vpn=%v acc=%v", vpn2, acc2)
 	}
 }

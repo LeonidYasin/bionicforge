@@ -1456,6 +1456,7 @@
     payload.confirm_destructive = Boolean(els.settingsForm.elements.namedItem('confirm_destructive').checked);
     payload.supervisor_enabled = Boolean(els.settingsForm.elements.namedItem('supervisor_enabled').checked);
     payload.supervisor_periodic = Boolean(els.settingsForm.elements.namedItem('supervisor_periodic').checked);
+    payload.cloud_auto_best_free = Boolean(els.settingsForm.elements.namedItem('cloud_auto_best_free').checked);
     payload.max_agent_steps = Math.max(0, parseInt(payload.max_agent_steps ?? '0', 10) || 0);
     payload.vision_timeout_sec = Math.max(0, parseInt(payload.vision_timeout_sec ?? '0', 10) || 0);
     payload.max_concurrent_subagents = Math.max(1, parseInt(payload.max_concurrent_subagents ?? '2', 10) || 2);
@@ -1509,27 +1510,33 @@
     const wrap = document.getElementById('cloud-picker-wrap');
     if (!picker || !wrap) return;
     const onlyFree = Boolean(document.getElementById('cloud-only-free')?.checked);
-    const sortMode = document.getElementById('cloud-model-sort')?.value || 'free';
+    const sortMode = document.getElementById('cloud-model-sort')?.value || 'intel';
     const q = (document.getElementById('cloud-model-search')?.value || '').trim().toLowerCase();
     let list = (state.cloudCatalog || []).filter((m) => {
-      if (onlyFree && !m.model_id.endsWith(':free') && m.model_id !== 'openrouter/free') return false;
+      if (onlyFree && !m.free && !m.model_id.endsWith(':free') && m.model_id !== 'openrouter/free') return false;
       if (q && !m.model_id.toLowerCase().includes(q) && !(m.name || '').toLowerCase().includes(q)) return false;
       return true;
     });
     list = [...list].sort((a, b) => {
       if (sortMode === 'ctx') return (b.context_window || 0) - (a.context_window || 0);
       if (sortMode === 'provider') return a.model_id.localeCompare(b.model_id);
-      const fa = a.model_id.endsWith(':free') || a.model_id === 'openrouter/free' ? 0 : 1;
-      const fb = b.model_id.endsWith(':free') || b.model_id === 'openrouter/free' ? 0 : 1;
+      const fa = (a.free || a.model_id.endsWith(':free') || a.model_id === 'openrouter/free') ? 0 : 1;
+      const fb = (b.free || b.model_id.endsWith(':free') || b.model_id === 'openrouter/free') ? 0 : 1;
       if (fa !== fb) return fa - fb;
+      if (sortMode === 'intel') {
+        const sa = a.intelligence_score || 0;
+        const sb = b.intelligence_score || 0;
+        if (sa !== sb) return sb - sa;
+      }
       return a.model_id.localeCompare(b.model_id);
     });
     picker.innerHTML = `<option value="">— показано ${list.length} моделей (выберите) —</option>` +
       list.map((m) => {
         const ctxK = Math.round((m.context_window || 8192) / 1024);
         const vis = m.vision ? ' · Vision' : '';
-        const free = (m.model_id.endsWith(':free') || m.model_id === 'openrouter/free') ? ' [FREE]' : '';
-        return `<option value="${escapeHTML(m.model_id)}">${escapeHTML(m.model_id)}${free} (${ctxK}K${vis})</option>`;
+        const free = (m.free || m.model_id.endsWith(':free') || m.model_id === 'openrouter/free') ? ' [FREE]' : '';
+        const ai = (m.intelligence_score > 0) ? ` [AI:${m.intelligence_score}]` : '';
+        return `<option value="${escapeHTML(m.model_id)}">${escapeHTML(m.model_id)}${free}${ai} (${ctxK}K${vis})</option>`;
       }).join('');
     wrap.hidden = false;
   }

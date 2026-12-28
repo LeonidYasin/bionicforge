@@ -171,18 +171,23 @@
       <label>Cloud API Key
         <input type="password" name="cloud_key" autocomplete="off">
       </label>
+      <label class="checkbox-row" for="cfg-cloud-auto-best-free">
+        <input id="cfg-cloud-auto-best-free" type="checkbox" name="cloud_auto_best_free">
+        <span>Автовыбор самой мощной :free модели по интеллекту + автопереключение при сбоях OpenRouter</span>
+      </label>
       <div class="row-actions">
         <button type="button" id="btn-fetch-cloud-models" class="chip-btn">Загрузить список моделей Cloud/OpenRouter</button>
       </div>
       <div id="cloud-picker-wrap" hidden>
         <div class="two-col">
           <label class="checkbox-row" for="cloud-only-free">
-            <input id="cloud-only-free" type="checkbox">
+            <input id="cloud-only-free" type="checkbox" checked>
             <span>Только бесплатные (:free)</span>
           </label>
           <label for="cloud-model-sort">Сортировка
             <select id="cloud-model-sort">
-              <option value="free">Сначала :free</option>
+              <option value="intel">Сначала :free по интеллекту (AI)</option>
+              <option value="free">Сначала :free (A–Z)</option>
               <option value="provider">По провайдеру (A–Z)</option>
               <option value="ctx">По контексту</option>
             </select>

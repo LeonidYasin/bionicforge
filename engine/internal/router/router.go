@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,14 +20,16 @@ import (
 )
 
 type ModelInfo struct {
-	FullID        string `json:"full_id"`
-	ModelID       string `json:"model_id"`
-	Backend       string `json:"backend"` // pc | phone | cloud
-	Name          string `json:"name"`
-	ContextWindow int    `json:"context_window"`
-	Vision        bool   `json:"vision"`
-	Online        bool   `json:"online"`
-	Active        bool   `json:"active,omitempty"`
+	FullID            string  `json:"full_id"`
+	ModelID           string  `json:"model_id"`
+	Backend           string  `json:"backend"` // pc | phone | cloud | colab
+	Name              string  `json:"name"`
+	ContextWindow     int     `json:"context_window"`
+	Vision            bool    `json:"vision"`
+	Online            bool    `json:"online"`
+	Active            bool    `json:"active,omitempty"`
+	Free              bool    `json:"free,omitempty"`
+	IntelligenceScore float64 `json:"intelligence_score,omitempty"`
 }
 
 type ProbeReport struct {
@@ -431,13 +435,17 @@ func FetchCloudModels(baseURL, apiKey string) ([]ModelInfo, error) {
 	}
 	var parsed struct {
 		Data []struct {
-			ID           string `json:"id"`
-			Name         string `json:"name"`
-			ContextLen   int    `json:"context_length"`
-			MaxModelLen  int    `json:"max_model_len"`
-			Architecture struct {
+			ID                  string   `json:"id"`
+			Name                string   `json:"name"`
+			ContextLen          int      `json:"context_length"`
+			MaxModelLen         int      `json:"max_model_len"`
+			SupportedParameters []string `json:"supported_parameters"`
+			Architecture        struct {
 				InputModalities []string `json:"input_modalities"`
 			} `json:"architecture"`
+			Benchmarks struct {
+				ArtificialAnalysis map[string]*float64 `json:"artificial_analysis"`
+			} `json:"benchmarks"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -465,21 +473,26 @@ func FetchCloudModels(baseURL, apiKey string) ([]ModelInfo, error) {
 		if nm == "" {
 			nm = m.ID
 		}
+		isFree := strings.HasSuffix(m.ID, ":free") || m.ID == "openrouter/free"
+		score := computeOpenRouterIntelScore(m.ID, ctx, m.SupportedParameters, m.Benchmarks.ArtificialAnalysis)
 		out = append(out, ModelInfo{
-			FullID:        "cloud/" + m.ID,
-			ModelID:       m.ID,
-			Backend:       "cloud",
-			Name:          nm + " (Cloud)",
-			ContextWindow: ctx,
-			Vision:        vis,
-			Online:        true,
+			FullID:            "cloud/" + m.ID,
+			ModelID:           m.ID,
+			Backend:           "cloud",
+			Name:              nm + " (Cloud)",
+			ContextWindow:     ctx,
+			Vision:            vis,
+			Online:            true,
+			Free:              isFree,
+			IntelligenceScore: score,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		fi := strings.HasSuffix(out[i].ModelID, ":free")
-		fj := strings.HasSuffix(out[j].ModelID, ":free")
-		if fi != fj {
-			return fi
+		if out[i].Free != out[j].Free {
+			return out[i].Free
+		}
+		if out[i].IntelligenceScore != out[j].IntelligenceScore {
+			return out[i].IntelligenceScore > out[j].IntelligenceScore
 		}
 		return out[i].ModelID < out[j].ModelID
 	})
@@ -490,6 +503,142 @@ func FetchCloudModels(baseURL, apiKey string) ([]ModelInfo, error) {
 	cloudModelsCacheAt = time.Now()
 	cloudModelsCacheMu.Unlock()
 	return out, nil
+}
+
+var paramBillionsRe = regexp.MustCompile(`(?i)(?:^|[-_/])(\d+(?:\.\d+)?)b(?:$|[-_/:])`)
+
+func computeOpenRouterIntelScore(id string, ctxLen int, supportedParams []string, aa map[string]*float64) float64 {
+	var bench float64
+	weights := map[string]float64{
+		"coding_agent_index":           1.6,
+		"coding_index":                 1.5,
+		"agentic_index":                1.5,
+		"intelligence_index":           1.4,
+		"engineering_index":            1.2,
+		"cyber_index":                  1.1,
+		"finance_and_accounting_index": 0.9,
+		"legal_index":                  0.9,
+		"strategy_and_ops_index":       0.9,
+		"economics_index":              0.9,
+	}
+	for k, w := range weights {
+		if ptr := aa[k]; ptr != nil && *ptr > 0 {
+			if v := (*ptr) * w; v > bench {
+				bench = v
+			}
+		}
+	}
+	score := bench
+	if matches := paramBillionsRe.FindAllStringSubmatch(id, -1); len(matches) > 0 {
+		if b, err := strconv.ParseFloat(matches[0][1], 64); err == nil {
+			if b > 60 {
+				score += 45 + (b-60)*0.02
+			} else {
+				score += b * 0.75
+			}
+		}
+	}
+	for _, p := range supportedParams {
+		if p == "tools" {
+			score += 15
+			break
+		}
+	}
+	if ctxLen > 0 {
+		ctxBonus := float64(ctxLen) / 200000.0 * 4.0
+		if ctxBonus > 10 {
+			ctxBonus = 10
+		}
+		score += ctxBonus
+	}
+	if strings.HasPrefix(id, "~") {
+		score -= 50
+	}
+	if id == "openrouter/free" {
+		score -= 30
+	}
+	return float64(int(score*10)) / 10.0
+}
+
+// ClassifyStreamError distinguishes transient VPN/network transport errors (which should retry with backoff)
+// from OpenRouter/provider model-access errors (429/404/402/502/503, which should fail over to the next model).
+func ClassifyStreamError(err error) (vpnOrNetwork bool, openRouterAccess bool) {
+	if err == nil {
+		return false, false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "access denied by security policy") ||
+		strings.Contains(msg, "cloudflare") ||
+		strings.Contains(msg, "dial tcp") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "i/o timeout") ||
+		strings.Contains(msg, "tls handshake") ||
+		strings.Contains(msg, "no such host") ||
+		strings.Contains(msg, "network is unreachable") ||
+		strings.Contains(msg, "unexpected eof") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "context deadline exceeded") {
+		return true, false
+	}
+	if strings.Contains(msg, "http 429") ||
+		strings.Contains(msg, "http 404") ||
+		strings.Contains(msg, "http 402") ||
+		strings.Contains(msg, "http 403") ||
+		strings.Contains(msg, "http 502") ||
+		strings.Contains(msg, "http 503") ||
+		strings.Contains(msg, "http 524") {
+		return false, true
+	}
+	return false, false
+}
+
+// FreeFallbackCandidates returns remaining :free cloud models ordered by IntelligenceScore desc,
+// appending openrouter/free last if not yet excluded.
+func FreeFallbackCandidates(rep ProbeReport, currentModel string, exclude map[string]bool) []ModelInfo {
+	var cands []ModelInfo
+	for _, m := range rep.Models {
+		if m.Backend != "cloud" || m.ModelID == currentModel || exclude[m.ModelID] {
+			continue
+		}
+		if m.Free || strings.HasSuffix(m.ModelID, ":free") {
+			cands = append(cands, m)
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].ModelID == "openrouter/free" {
+			return false
+		}
+		if cands[j].ModelID == "openrouter/free" {
+			return true
+		}
+		if cands[i].IntelligenceScore != cands[j].IntelligenceScore {
+			return cands[i].IntelligenceScore > cands[j].IntelligenceScore
+		}
+		return cands[i].ModelID < cands[j].ModelID
+	})
+	if !exclude["openrouter/free"] && currentModel != "openrouter/free" {
+		hasMeta := false
+		for _, c := range cands {
+			if c.ModelID == "openrouter/free" {
+				hasMeta = true
+				break
+			}
+		}
+		if !hasMeta {
+			cands = append(cands, ModelInfo{
+				FullID:        "cloud/openrouter/free",
+				ModelID:       "openrouter/free",
+				Backend:       "cloud",
+				Name:          "Free Models Router (Cloud)",
+				ContextWindow: 200000,
+				Vision:        true,
+				Online:        true,
+				Free:          true,
+			})
+		}
+	}
+	return cands
 }
 
 func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImages bool) (Target, error) {
@@ -634,6 +783,20 @@ func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImag
 		}
 	}
 	if (cfg.RouteMode == "auto" || cfg.RouteMode == "cloud" || cfg.RouteMode == "") && rep.CloudConfigured {
+		if cfg.CloudAutoBestFree {
+			var bestFree *ModelInfo
+			for i := range rep.Models {
+				m := &rep.Models[i]
+				if m.Backend == "cloud" && (m.Free || strings.HasSuffix(m.ModelID, ":free")) {
+					if bestFree == nil || m.IntelligenceScore > bestFree.IntelligenceScore {
+						bestFree = m
+					}
+				}
+			}
+			if bestFree != nil {
+				return toTarget(*bestFree), nil
+			}
+		}
 		for _, m := range rep.Models {
 			if m.Backend == "cloud" {
 				return toTarget(m), nil

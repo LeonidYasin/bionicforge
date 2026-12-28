@@ -648,3 +648,58 @@ func TestSupervisorAnomalyOnlyAndSingleSlotServer(t *testing.T) {
 		t.Fatalf("expected step 1 effort=high then step 2 effort=off, got %v", seenEfforts)
 	}
 }
+
+func TestStreamWithResilienceVPNRetryAndOpenRouterFailover(t *testing.T) {
+	origDelays := vpnRetryDelays
+	vpnRetryDelays = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	defer func() { vpnRetryDelays = origDelays }()
+
+	var m1Attempts atomic.Int32
+	var seenModels []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		seenModels = append(seenModels, req.Model)
+		mu.Unlock()
+		if req.Model == "top/model:free" {
+			n := m1Attempts.Add(1)
+			if n == 1 {
+				// First simulate VPN/geo security policy error -> should retry SAME model after delay
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"error":"Access denied by security policy."}`))
+				return
+			}
+			// Second attempt hits OpenRouter 429 rate-limit -> should fail over to next intelligent model
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":"rate-limited upstream"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"Failover OK"}}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default(t.TempDir())
+	cfg.CloudAutoBestFree = true
+	rep := router.ProbeReport{
+		CloudConfigured: true,
+		Models: []router.ModelInfo{
+			{FullID: "cloud/top/model:free", ModelID: "top/model:free", Backend: "cloud", Free: true, IntelligenceScore: 90},
+			{FullID: "cloud/second/model:free", ModelID: "second/model:free", Backend: "cloud", Free: true, IntelligenceScore: 75},
+		},
+	}
+	tgt := router.Target{Backend: "cloud", BaseURL: srv.URL, APIKey: "sk", ModelID: "top/model:free", MaxOutput: 1024}
+	res, used, err := streamWithResilience(context.Background(), cfg, rep, tgt, router.ChatRequest{
+		Messages: []memory.Message{{Role: "user", Content: "hi"}},
+	}, 1, func(Event) {}, nil)
+	if err != nil || res.Content != "Failover OK" || used.ModelID != "second/model:free" {
+		t.Fatalf("expected retry same model on VPN then failover to second/model:free, got res=%+v used=%+v err=%v", res, used, err)
+	}
+	if len(seenModels) != 3 || seenModels[0] != "top/model:free" || seenModels[1] != "top/model:free" || seenModels[2] != "second/model:free" {
+		t.Fatalf("unexpected model call sequence: %v", seenModels)
+	}
+}

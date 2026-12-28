@@ -15,8 +15,8 @@ import (
 
 const (
 	AppName     = "BionicForge"
-	AppVersion  = "1.2.19"
-	VersionCode = 31
+	AppVersion  = "1.2.20"
+	VersionCode = 32
 	PackageID   = "com.bionicforge.agent"
 )
 
@@ -38,6 +38,7 @@ type Config struct {
 	CloudBaseURL       string      `json:"cloud_base_url"`
 	CloudKey           string      `json:"cloud_key"`
 	CloudModel         string      `json:"cloud_model"`
+	CloudAutoBestFree  bool        `json:"cloud_auto_best_free"`
 	ColabBaseURL       string      `json:"colab_base_url,omitempty"`
 	ColabKey           string      `json:"colab_key,omitempty"`
 	ColabModel         string      `json:"colab_model,omitempty"`
@@ -91,6 +92,7 @@ func Default(dataDir string) Config {
 		RouteMode:          "auto",
 		ActiveModel:        "auto",
 		SupervisorEnabled:      true,
+		CloudAutoBestFree:      true,
 		SupervisorPeriodic:     false,
 		MaxConcurrentSubagents: 2,
 		ReasoningEffortMode:    "auto",
@@ -124,6 +126,9 @@ func Load(dataDir string) (Config, error) {
 	}
 	if !bytes.Contains(raw, []byte(`"supervisor_enabled"`)) {
 		cfg.SupervisorEnabled = true
+	}
+	if !bytes.Contains(raw, []byte(`"cloud_auto_best_free"`)) {
+		cfg.CloudAutoBestFree = true
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = dataDir
