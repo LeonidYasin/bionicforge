@@ -113,3 +113,31 @@ func TestProbeAndResolveColabAndOpenRouter(t *testing.T) {
 		t.Fatalf("openrouter StreamChat failed: res=%+v err=%v ref=%v title=%v", res2, err, sawReferer, sawTitle)
 	}
 }
+
+func TestFetchCloudModelsAutoDiscoveryWhenCloudModelEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/models" {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"anthropic/claude-sonnet-4","context_length":200000,"architecture":{"input_modalities":["text","image"]}},
+			{"id":"qwen/qwen3-coder:free","context_length":131072,"architecture":{"input_modalities":["text"]}}
+		]}`))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default(t.TempDir())
+	cfg.PCBaseURL = ""
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+	cfg.CloudBaseURL = srv.URL + "/api/v1"
+	cfg.CloudKey = "sk-or-test"
+	cfg.CloudModel = ""
+
+	rep := ProbeAll(cfg, "")
+	if len(rep.Models) != 2 || rep.Models[0].ModelID != "qwen/qwen3-coder:free" {
+		t.Fatalf("expected :free model sorted first when CloudModel empty, got %+v", rep.Models)
+	}
+}

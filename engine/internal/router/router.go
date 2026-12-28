@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -345,24 +346,114 @@ func ProbeAll(cfg config.Config, titaniumToken string) ProbeReport {
 
 	wg.Wait()
 
-	if rep.CloudConfigured && strings.TrimSpace(cfg.CloudModel) != "" {
-		for _, part := range strings.Split(cfg.CloudModel, ",") {
-			cm := strings.TrimSpace(part)
-			if cm == "" {
-				continue
+	if rep.CloudConfigured {
+		if strings.TrimSpace(cfg.CloudModel) != "" {
+			for _, part := range strings.Split(cfg.CloudModel, ",") {
+				cm := strings.TrimSpace(part)
+				if cm == "" {
+					continue
+				}
+				rep.Models = append(rep.Models, ModelInfo{
+					FullID:        "cloud/" + cm,
+					ModelID:       cm,
+					Backend:       "cloud",
+					Name:          cm + " (Cloud)",
+					ContextWindow: 131072,
+					Vision:        true,
+					Online:        true,
+				})
 			}
-			rep.Models = append(rep.Models, ModelInfo{
-				FullID:        "cloud/" + cm,
-				ModelID:       cm,
-				Backend:       "cloud",
-				Name:          cm + " (Cloud)",
-				ContextWindow: 131072,
-				Vision:        true,
-				Online:        true,
-			})
+		} else if list, err := FetchCloudModels(cfg.CloudBaseURL, cfg.CloudKey); err == nil {
+			limit := min(len(list), 30)
+			rep.Models = append(rep.Models, list[:limit]...)
 		}
 	}
 	return rep
+}
+
+// FetchCloudModels queries <baseURL>/models (OpenRouter / OpenAI-compatible) and returns discovered models,
+// sorting :free models first so users can pick free/paid endpoints without memorizing IDs.
+func FetchCloudModels(baseURL, apiKey string) ([]ModelInfo, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return nil, fmt.Errorf("cloud_base_url is empty")
+	}
+	req, err := http.NewRequest("GET", base+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(apiKey) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	}
+	if strings.Contains(strings.ToLower(base), "openrouter.ai") {
+		req.Header.Set("HTTP-Referer", "https://github.com/LeonidYasin/bionicforge")
+		req.Header.Set("X-Title", "BionicForge")
+	}
+	c := &http.Client{Timeout: 5 * time.Second}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var parsed struct {
+		Data []struct {
+			ID           string `json:"id"`
+			Name         string `json:"name"`
+			ContextLen   int    `json:"context_length"`
+			MaxModelLen  int    `json:"max_model_len"`
+			Architecture struct {
+				InputModalities []string `json:"input_modalities"`
+			} `json:"architecture"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]ModelInfo, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		if strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		ctx := m.ContextLen
+		if ctx == 0 {
+			ctx = m.MaxModelLen
+		}
+		if ctx == 0 {
+			ctx = 131072
+		}
+		vis := false
+		for _, mod := range m.Architecture.InputModalities {
+			if mod == "image" {
+				vis = true
+			}
+		}
+		nm := strings.TrimSpace(m.Name)
+		if nm == "" {
+			nm = m.ID
+		}
+		out = append(out, ModelInfo{
+			FullID:        "cloud/" + m.ID,
+			ModelID:       m.ID,
+			Backend:       "cloud",
+			Name:          nm + " (Cloud)",
+			ContextWindow: ctx,
+			Vision:        vis,
+			Online:        true,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		fi := strings.HasSuffix(out[i].ModelID, ":free")
+		fj := strings.HasSuffix(out[j].ModelID, ":free")
+		if fi != fj {
+			return fi
+		}
+		return out[i].ModelID < out[j].ModelID
+	})
+	return out, nil
 }
 
 func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImages bool) (Target, error) {

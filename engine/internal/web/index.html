@@ -171,6 +171,12 @@
       <label>Cloud API Key
         <input type="password" name="cloud_key" autocomplete="off">
       </label>
+      <div class="row-actions">
+        <button type="button" id="btn-fetch-cloud-models" class="chip-btn">Загрузить список моделей Cloud/OpenRouter</button>
+      </div>
+      <label id="cloud-picker-wrap" hidden>Выбрать модель из каталога (добавится в Cloud Model ID)
+        <select id="cloud-model-picker"></select>
+      </label>
       <div class="two-col">
         <label>SSH Host:Port
           <input type="text" name="ssh_host" placeholder="192.168.0.50:22">

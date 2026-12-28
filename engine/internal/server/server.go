@@ -68,6 +68,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/status", s.handleStatus)
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("PUT /api/config", s.handlePutConfig)
+	s.mux.HandleFunc("POST /api/cloud/models", s.handleCloudModels)
 	s.mux.HandleFunc("POST /api/ssh/keygen", s.handleSSHKeygen)
 	s.mux.HandleFunc("POST /api/ssh/test", s.handleSSHTest)
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
@@ -220,6 +221,29 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	s.store.SetEmbedURL(next.EmbedBaseURL)
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": next})
+}
+
+func (s *Server) handleCloudModels(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CloudBaseURL string `json:"cloud_base_url"`
+		CloudKey     string `json:"cloud_key"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	cfg := s.getConfig()
+	base := strings.TrimSpace(body.CloudBaseURL)
+	if base == "" {
+		base = cfg.CloudBaseURL
+	}
+	key := strings.TrimSpace(body.CloudKey)
+	if key == "" || key == "••••••" {
+		key = cfg.CloudKey
+	}
+	models, err := router.FetchCloudModels(base, key)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": models})
 }
 
 func (s *Server) handleSSHKeygen(w http.ResponseWriter, r *http.Request) {

@@ -1501,6 +1501,44 @@
     els.settingsMsg.hidden = false;
   });
 
+  document.getElementById('btn-fetch-cloud-models')?.addEventListener('click', async () => {
+    const base = els.settingsForm.elements.namedItem('cloud_base_url')?.value || '';
+    const key = els.settingsForm.elements.namedItem('cloud_key')?.value || '';
+    els.settingsMsg.textContent = 'Загрузка списка моделей…';
+    els.settingsMsg.hidden = false;
+    try {
+      const res = await api('/api/cloud/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cloud_base_url: base, cloud_key: key })
+      });
+      const models = res.models || [];
+      const picker = document.getElementById('cloud-model-picker');
+      const wrap = document.getElementById('cloud-picker-wrap');
+      if (picker && wrap) {
+        picker.innerHTML = '<option value="">— выберите модель для добавления —</option>' +
+          models.map((m) => {
+            const ctxK = Math.round((m.context_window || 8192) / 1024);
+            const vis = m.vision ? ' · Vision' : '';
+            return `<option value="${escapeHTML(m.model_id)}">${escapeHTML(m.model_id)} (${ctxK}K${vis})</option>`;
+          }).join('');
+        wrap.hidden = false;
+        picker.onchange = () => {
+          const val = picker.value;
+          if (!val) return;
+          const inp = els.settingsForm.elements.namedItem('cloud_model');
+          if (!inp) return;
+          const existing = inp.value.split(',').map((s) => s.trim()).filter(Boolean);
+          if (!existing.includes(val)) existing.push(val);
+          inp.value = existing.join(', ');
+        };
+      }
+      els.settingsMsg.textContent = `Загружено моделей: ${models.length}. Выберите из списка и нажмите «Сохранить».`;
+    } catch (err) {
+      els.settingsMsg.textContent = `Ошибка загрузки моделей: ${err.message}`;
+    }
+  });
+
   document.getElementById('btn-test-ssh')?.addEventListener('click', async () => {
     els.settingsMsg.textContent = 'Проверка SSH соединения с ПК…';
     els.settingsMsg.hidden = false;
