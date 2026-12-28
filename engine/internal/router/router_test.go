@@ -198,8 +198,8 @@ func TestOpenRouterIntelligenceRankingAndErrorClassification(t *testing.T) {
 	if len(rep.Models) < 3 {
 		t.Fatalf("expected >=3 models, got %+v", rep.Models)
 	}
-	if rep.Models[0].ModelID != "z-ai/glm-5.3:free" && rep.Models[0].ModelID != "nvidia/nemotron-3-ultra-550b-a55b:free" {
-		t.Fatalf("expected top free model ranked before 1.7B, got %+v", rep.Models)
+	if rep.Models[0].ModelID != "z-ai/glm-5.3:free" {
+		t.Fatalf("expected coding benchmark winner z-ai/glm-5.3:free first, got %+v", rep.Models)
 	}
 	if rep.Models[2].ModelID != "liquid/lfm-3-1.7b:free" {
 		t.Fatalf("expected 1.7b ranked below glm-5.3 and 550b, got %+v", rep.Models)

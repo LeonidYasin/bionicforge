@@ -352,13 +352,17 @@
       }
       els.subtitle.textContent = badges.length ? badges.join(' · ') : 'Ожидание узла · нажмите';
 
+      const routeMode = st.config?.route_mode || 'auto';
       const curVal = els.modelSelect.value || st.config?.active_model || 'auto';
-      const opts = ['<option value="auto">Auto</option>'];
+      const opts = [`<option value="auto">Auto (${escapeHTML(routeMode === 'cloud' && st.config?.cloud_auto_best_free ? 'Best :free AI' : routeMode)})</option>`];
       for (const m of (probe.models || [])) {
+        if (routeMode !== 'auto' && m.backend !== routeMode) continue;
         const ctxK = Math.round((m.context_window || 8192) / 1024);
         const vis = m.vision ? ' · Vision' : '';
+        const free = m.free ? ' [FREE]' : '';
+        const ai = (m.intelligence_score > 0) ? ` [AI:${m.intelligence_score}]` : '';
         const act = m.active ? ' ★' : '';
-        opts.push(`<option value="${escapeHTML(m.full_id)}">${escapeHTML(m.name)} (${ctxK}K${vis})${act}</option>`);
+        opts.push(`<option value="${escapeHTML(m.full_id)}">${escapeHTML(m.name)}${free}${ai} (${ctxK}K${vis})${act}</option>`);
       }
       els.modelSelect.innerHTML = opts.join('');
       if ([...els.modelSelect.options].some((o) => o.value === curVal)) {

@@ -510,11 +510,11 @@ var paramBillionsRe = regexp.MustCompile(`(?i)(?:^|[-_/])(\d+(?:\.\d+)?)b(?:$|[-
 func computeOpenRouterIntelScore(id string, ctxLen int, supportedParams []string, aa map[string]*float64) float64 {
 	var bench float64
 	weights := map[string]float64{
-		"coding_agent_index":           1.6,
-		"coding_index":                 1.5,
-		"agentic_index":                1.5,
-		"intelligence_index":           1.4,
-		"engineering_index":            1.2,
+		"coding_agent_index":           2.0,
+		"coding_index":                 1.9,
+		"agentic_index":                1.9,
+		"intelligence_index":           1.8,
+		"engineering_index":            1.3,
 		"cyber_index":                  1.1,
 		"finance_and_accounting_index": 0.9,
 		"legal_index":                  0.9,
@@ -531,11 +531,11 @@ func computeOpenRouterIntelScore(id string, ctxLen int, supportedParams []string
 	score := bench
 	if matches := paramBillionsRe.FindAllStringSubmatch(id, -1); len(matches) > 0 {
 		if b, err := strconv.ParseFloat(matches[0][1], 64); err == nil {
-			if b > 60 {
-				score += 45 + (b-60)*0.02
-			} else {
-				score += b * 0.75
+			paramBonus := b * 0.35
+			if paramBonus > 18 {
+				paramBonus = 18
 			}
+			score += paramBonus
 		}
 	}
 	for _, p := range supportedParams {
