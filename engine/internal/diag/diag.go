@@ -69,6 +69,15 @@ func NewHub(dataDir string) *Hub {
 			h.screenBytes = int(st.Size())
 			h.screenTrig = "disk"
 		}
+		// Background offline snapshot writer: keeps live_logs.json and diag_snapshot.json fresh on disk so the phone shell (no curl/wget) can read diagnostics without HTTP endpoints. Ticks every 2 seconds; failures are silent by design.
+		go func() {
+			t := time.NewTicker(2 * time.Second)
+			defer t.Stop()
+			h.WriteLiveSnapshot() // immediate first write so files exist right after startup
+			for range t.C {
+				h.WriteLiveSnapshot()
+			}
+		}()
 	}
 	return h
 }
@@ -241,6 +250,84 @@ func (h *Hub) State() (UIState, ScreenInfo) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.uiState, h.ScreenStatus()
+}
+
+// LiveSnapshotPath returns the path of the offline live snapshot JSON written by WriteLiveSnapshot.
+func (h *Hub) LiveSnapshotPath() string {
+	if h == nil || h.dataDir == "" {
+		return ""
+	}
+	return filepath.Join(h.dataDir, "diag_snapshot.json")
+}
+
+// LiveLogsPath returns the path of the offline live logs JSON written by WriteLiveSnapshot.
+func (h *Hub) LiveLogsPath() string {
+	if h == nil || h.dataDir == "" {
+		return ""
+	}
+	return filepath.Join(h.dataDir, "live_logs.json")
+}
+
+// WriteLiveSnapshot atomically writes live_logs.json and diag_snapshot.json to dataDir so the phone shell (no curl/wget) can read diagnostics offline without HTTP endpoints. Safe to call from a background goroutine; failures are logged but never panic.
+func (h *Hub) WriteLiveSnapshot() {
+	if h == nil || h.dataDir == "" {
+		return
+	}
+	h.mu.RLock()
+	uiState := h.uiState
+	screen := h.ScreenStatus()
+	entries := make([]Entry, len(h.entries))
+	copy(entries, h.entries)
+	h.mu.RUnlock()
+
+	if err := os.MkdirAll(h.dataDir, 0o700); err != nil {
+		return
+	}
+
+	// live_logs.json — last N entries (capped at MaxEntries already by Log())
+	logsPath := h.LiveLogsPath()
+	if logsPath != "" {
+		b, err := json.Marshal(map[string]any{
+			"ts":   time.Now().Unix(),
+			"count": len(entries),
+			"logs":  entries,
+		})
+		if err == nil {
+			tmp := logsPath + ".tmp"
+			if os.WriteFile(tmp, b, 0o600) == nil && os.Rename(tmp, logsPath) == nil {
+				// ok
+			} else {
+				_ = os.Remove(tmp)
+			}
+		}
+	}
+
+	// diag_snapshot.json — compact offline snapshot (no HTTP needed)
+	snapPath := h.LiveSnapshotPath()
+	if snapPath != "" {
+		b, err := json.Marshal(map[string]any{
+			"ts":          time.Now().Unix(),
+			"ui_state":    uiState,
+			"screen":      screen,
+			"logs_count":  len(entries),
+			"recent_logs": entries[maxInt(0, len(entries)-50):],
+		})
+		if err == nil {
+			tmp := snapPath + ".tmp"
+			if os.WriteFile(tmp, b, 0o600) == nil && os.Rename(tmp, snapPath) == nil {
+				// ok
+			} else {
+				_ = os.Remove(tmp)
+			}
+		}
+	}
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (u UIState) MarshalCompact() string {

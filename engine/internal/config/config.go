@@ -15,8 +15,8 @@ import (
 
 const (
 	AppName     = "BionicForge"
-	AppVersion  = "1.2.14"
-	VersionCode = 26
+	AppVersion  = "1.2.16"
+	VersionCode = 28
 	PackageID   = "com.bionicforge.agent"
 )
 
@@ -38,8 +38,11 @@ type Config struct {
 	CloudBaseURL       string      `json:"cloud_base_url"`
 	CloudKey           string      `json:"cloud_key"`
 	CloudModel         string      `json:"cloud_model"`
-	RouteMode          string      `json:"route_mode"`   // auto | pc | phone | cloud
-	ActiveModel        string      `json:"active_model"` // auto | pc/<id> | phone/<id> | cloud/<id>
+	ColabBaseURL       string      `json:"colab_base_url,omitempty"`
+	ColabKey           string      `json:"colab_key,omitempty"`
+	ColabModel         string      `json:"colab_model,omitempty"`
+	RouteMode          string      `json:"route_mode"`   // auto | pc | colab | phone | cloud
+	ActiveModel        string      `json:"active_model"` // auto | pc/<id> | colab/<id> | phone/<id> | cloud/<id>
 	SupervisorEnabled      bool        `json:"supervisor_enabled"`
 	SupervisorPeriodic     bool        `json:"supervisor_periodic"`
 	SupervisorModel        string      `json:"supervisor_model,omitempty"`

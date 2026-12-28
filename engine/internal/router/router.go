@@ -30,6 +30,7 @@ type ModelInfo struct {
 type ProbeReport struct {
 	PCOnline        bool            `json:"pc_online"`
 	PCActiveModel   string          `json:"pc_active_model,omitempty"`
+	ColabOnline     bool            `json:"colab_online"`
 	PhoneOnline     bool            `json:"phone_online"`
 	EmbedOnline     bool            `json:"embed_online"`
 	CloudConfigured bool            `json:"cloud_configured"`
@@ -77,8 +78,20 @@ type StreamResult struct {
 }
 
 func checkJSONGet(url string, timeout time.Duration) (int, []byte, error) {
+	return checkTunnelJSONGet(url, "", timeout)
+}
+
+func checkTunnelJSONGet(url, apiKey string, timeout time.Duration) (int, []byte, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("ngrok-skip-browser-warning", "true")
+	if strings.TrimSpace(apiKey) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	}
 	c := &http.Client{Timeout: timeout}
-	resp, err := c.Get(url)
+	resp, err := c.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -185,6 +198,60 @@ func ProbeAll(cfg config.Config, titaniumToken string) ProbeReport {
 		}()
 	}
 
+	// 1b. Google Colab Tunneled Endpoint (trycloudflare / ngrok / vLLM / llama-server / Ollama)
+	if strings.TrimSpace(cfg.ColabBaseURL) != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			base := strings.TrimRight(cfg.ColabBaseURL, "/")
+			code, body, err := checkTunnelJSONGet(base+"/models", cfg.ColabKey, 4*time.Second)
+			if err != nil || code != 200 {
+				return
+			}
+			var parsed struct {
+				Data []struct {
+					ID          string `json:"id"`
+					ContextLen  int    `json:"context_length"`
+					MaxModelLen int    `json:"max_model_len"`
+				} `json:"data"`
+			}
+			_ = json.Unmarshal(body, &parsed)
+			mu.Lock()
+			defer mu.Unlock()
+			rep.ColabOnline = true
+			if len(parsed.Data) == 0 && strings.TrimSpace(cfg.ColabModel) != "" {
+				rep.Models = append(rep.Models, ModelInfo{
+					FullID:        "colab/" + strings.TrimSpace(cfg.ColabModel),
+					ModelID:       strings.TrimSpace(cfg.ColabModel),
+					Backend:       "colab",
+					Name:          strings.TrimSpace(cfg.ColabModel) + " (Colab)",
+					ContextWindow: 32768,
+					Vision:        true,
+					Online:        true,
+				})
+				return
+			}
+			for _, m := range parsed.Data {
+				ctx := m.ContextLen
+				if ctx == 0 {
+					ctx = m.MaxModelLen
+				}
+				if ctx == 0 {
+					ctx = 32768
+				}
+				rep.Models = append(rep.Models, ModelInfo{
+					FullID:        "colab/" + m.ID,
+					ModelID:       m.ID,
+					Backend:       "colab",
+					Name:          m.ID + " (Colab)",
+					ContextWindow: ctx,
+					Vision:        true,
+					Online:        true,
+				})
+			}
+		}()
+	}
+
 	// 2. Phone EdgeBridge AI (127.0.0.1:8080/v1)
 	if strings.TrimSpace(cfg.PhoneBaseURL) != "" {
 		wg.Add(1)
@@ -279,15 +346,21 @@ func ProbeAll(cfg config.Config, titaniumToken string) ProbeReport {
 	wg.Wait()
 
 	if rep.CloudConfigured && strings.TrimSpace(cfg.CloudModel) != "" {
-		rep.Models = append(rep.Models, ModelInfo{
-			FullID:        "cloud/" + cfg.CloudModel,
-			ModelID:       cfg.CloudModel,
-			Backend:       "cloud",
-			Name:          cfg.CloudModel + " (Cloud)",
-			ContextWindow: 131072,
-			Vision:        true,
-			Online:        true,
-		})
+		for _, part := range strings.Split(cfg.CloudModel, ",") {
+			cm := strings.TrimSpace(part)
+			if cm == "" {
+				continue
+			}
+			rep.Models = append(rep.Models, ModelInfo{
+				FullID:        "cloud/" + cm,
+				ModelID:       cm,
+				Backend:       "cloud",
+				Name:          cm + " (Cloud)",
+				ContextWindow: 131072,
+				Vision:        true,
+				Online:        true,
+			})
+		}
 	}
 	return rep
 }
@@ -327,6 +400,12 @@ func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImag
 		case "pc":
 			t.BaseURL = strings.TrimRight(cfg.PCBaseURL, "/")
 			t.APIKey = cfg.PCKey
+		case "colab":
+			t.BaseURL = strings.TrimRight(cfg.ColabBaseURL, "/")
+			t.APIKey = strings.TrimSpace(cfg.ColabKey)
+			if t.APIKey == "" {
+				t.APIKey = "colab"
+			}
 		case "phone":
 			t.BaseURL = strings.TrimRight(cfg.PhoneBaseURL, "/")
 			t.APIKey = cfg.PhoneKey
@@ -360,6 +439,13 @@ func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImag
 		if strings.HasPrefix(req, "pc/") && cfg.PCBaseURL != "" {
 			return Target{Backend: "pc", BaseURL: strings.TrimRight(cfg.PCBaseURL, "/"), APIKey: cfg.PCKey, ModelID: strings.TrimPrefix(req, "pc/"), ContextWindow: 65536, MaxOutput: 4096, Vision: true}, nil
 		}
+		if strings.HasPrefix(req, "colab/") && cfg.ColabBaseURL != "" {
+			key := strings.TrimSpace(cfg.ColabKey)
+			if key == "" {
+				key = "colab"
+			}
+			return Target{Backend: "colab", BaseURL: strings.TrimRight(cfg.ColabBaseURL, "/"), APIKey: key, ModelID: strings.TrimPrefix(req, "colab/"), ContextWindow: 32768, MaxOutput: 4096, Vision: true}, nil
+		}
 		if strings.HasPrefix(req, "phone/") && cfg.PhoneBaseURL != "" {
 			mid := strings.TrimPrefix(req, "phone/")
 			return Target{Backend: "phone", BaseURL: strings.TrimRight(cfg.PhoneBaseURL, "/"), APIKey: cfg.PhoneKey, ModelID: mid, ContextWindow: 8192, MaxOutput: 2048, Vision: strings.Contains(strings.ToLower(mid), "gemma-4")}, nil
@@ -370,7 +456,7 @@ func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImag
 	}
 
 	// Auto selection respecting RouteMode + image modality
-	if cfg.RouteMode != "phone" && cfg.RouteMode != "cloud" && rep.PCOnline {
+	if (cfg.RouteMode == "auto" || cfg.RouteMode == "pc" || cfg.RouteMode == "") && rep.PCOnline {
 		if hasImages {
 			// Prefer already active PC Vision model to avoid cold model swap
 			for _, m := range rep.Models {
@@ -399,14 +485,28 @@ func ResolveTarget(cfg config.Config, rep ProbeReport, requested string, hasImag
 			}
 		}
 	}
-	if cfg.RouteMode != "cloud" && rep.PhoneOnline {
+	if (cfg.RouteMode == "auto" || cfg.RouteMode == "colab" || cfg.RouteMode == "") && rep.ColabOnline {
+		for _, m := range rep.Models {
+			if m.Backend == "colab" {
+				if strings.TrimSpace(cfg.ColabModel) == "" || m.ModelID == strings.TrimSpace(cfg.ColabModel) {
+					return toTarget(m), nil
+				}
+			}
+		}
+		for _, m := range rep.Models {
+			if m.Backend == "colab" {
+				return toTarget(m), nil
+			}
+		}
+	}
+	if (cfg.RouteMode == "auto" || cfg.RouteMode == "phone" || cfg.RouteMode == "") && rep.PhoneOnline {
 		for _, m := range rep.Models {
 			if m.Backend == "phone" {
 				return toTarget(m), nil
 			}
 		}
 	}
-	if rep.CloudConfigured {
+	if (cfg.RouteMode == "auto" || cfg.RouteMode == "cloud" || cfg.RouteMode == "") && rep.CloudConfigured {
 		for _, m := range rep.Models {
 			if m.Backend == "cloud" {
 				return toTarget(m), nil
@@ -438,6 +538,13 @@ func StreamChat(ctx context.Context, t Target, req ChatRequest, onDelta func(Del
 	httpReq.Header.Set("Content-Type", "application/json")
 	if t.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+t.APIKey)
+	}
+	if t.Backend == "colab" {
+		httpReq.Header.Set("ngrok-skip-browser-warning", "true")
+	}
+	if t.Backend == "cloud" && strings.Contains(strings.ToLower(t.BaseURL), "openrouter.ai") {
+		httpReq.Header.Set("HTTP-Referer", "https://github.com/LeonidYasin/bionicforge")
+		httpReq.Header.Set("X-Title", "BionicForge")
 	}
 
 	client := &http.Client{Timeout: 0}

@@ -27,8 +27,8 @@ android {
         applicationId = "com.bionicforge.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "1.2.14"
+        versionCode = 28
+        versionName = "1.2.16"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

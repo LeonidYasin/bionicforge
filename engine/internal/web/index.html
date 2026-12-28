@@ -135,26 +135,38 @@
       </label>
       <label>Режим маршрутизации
         <select name="route_mode">
-          <option value="auto">Auto (ПК → Телефон офлайн → Облако)</option>
+          <option value="auto">Auto (ПК → Colab → Телефон → Облако)</option>
           <option value="pc">Только ПК (LAN)</option>
+          <option value="colab">Только Google Colab (Tunnel)</option>
           <option value="phone">Только Телефон (EdgeBridge AI)</option>
-          <option value="cloud">Только Cloud OpenAI API</option>
+          <option value="cloud">Только Cloud / OpenRouter</option>
         </select>
       </label>
       <label>ПК Endpoint (OpenAI `/v1`)
         <input type="url" name="pc_base_url" placeholder="http://192.168.0.50:8080/v1">
       </label>
+      <label>Google Colab Endpoint (`/v1`, trycloudflare / ngrok)
+        <input type="url" name="colab_base_url" placeholder="https://xxxx.trycloudflare.com/v1">
+      </label>
+      <div class="two-col">
+        <label>Colab Model ID (опционально)
+          <input type="text" name="colab_model" placeholder="авто из /v1/models">
+        </label>
+        <label>Colab Token (если задан)
+          <input type="password" name="colab_key" autocomplete="off">
+        </label>
+      </div>
       <label>Телефон Endpoint (EdgeBridge `/v1`)
         <input type="url" name="phone_base_url" placeholder="http://127.0.0.1:8080/v1">
       </label>
       <label>Embeddings Endpoint (`/v1`)
         <input type="url" name="embed_base_url" placeholder="http://127.0.0.1:8080/v1">
       </label>
-      <label>Cloud Endpoint (`/v1`, опционально)
+      <label>Cloud / OpenRouter Endpoint (`/v1`)
         <input type="url" name="cloud_base_url" placeholder="https://openrouter.ai/api/v1">
       </label>
-      <label>Cloud Model ID
-        <input type="text" name="cloud_model" placeholder="nvidia/nemotron-...">
+      <label>Cloud / OpenRouter Model ID (можно несколько через запятую)
+        <input type="text" name="cloud_model" placeholder="qwen/qwen3-coder:free,deepseek/deepseek-chat">
       </label>
       <label>Cloud API Key
         <input type="password" name="cloud_key" autocomplete="off">

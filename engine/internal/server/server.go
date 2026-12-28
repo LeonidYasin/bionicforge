@@ -130,6 +130,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if sanitized.CloudKey != "" {
 		sanitized.CloudKey = "••••••"
 	}
+	if sanitized.ColabKey != "" {
+		sanitized.ColabKey = "••••••"
+	}
 	if sanitized.TitaniumToken != "" {
 		sanitized.TitaniumToken = "••••••"
 	}
@@ -201,6 +204,9 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if next.CloudKey == "••••••" {
 		next.CloudKey = s.cfg.CloudKey
+	}
+	if next.ColabKey == "••••••" {
+		next.ColabKey = s.cfg.ColabKey
 	}
 	if next.TitaniumToken == "••••••" {
 		next.TitaniumToken = s.cfg.TitaniumToken

@@ -340,12 +340,15 @@
 
       const badges = [];
       if (probe.pc_online) badges.push(`PC: ${shortModelLabel(probe.pc_active_model) || 'ON'}`);
+      else if (probe.colab_online) badges.push('Colab');
       else if (probe.phone_online) badges.push('Phone LLM');
+      else if (probe.cloud_configured) badges.push('Cloud');
+      if (probe.colab_online && probe.pc_online) badges.push('Colab');
       if (sdk.Ready) badges.push('SDK');
       if (shiz.granted) badges.push('Shizuku');
       if (mcps.length) badges.push(mcps.join('+'));
       if (els.statusDot) {
-        els.statusDot.className = `status-dot ${(probe.pc_online || probe.phone_online) ? 'ok' : ''}`;
+        els.statusDot.className = `status-dot ${(probe.pc_online || probe.colab_online || probe.phone_online || probe.cloud_configured) ? 'ok' : ''}`;
       }
       els.subtitle.textContent = badges.length ? badges.join(' · ') : 'Ожидание узла · нажмите';
 
@@ -893,15 +896,8 @@
     }
     programmaticScroll = true;
     const el = els.chatMain;
-    if (card && card.offsetHeight > el.clientHeight * 0.72) {
-      // Keep the beginning of long answers visible instead of pushing it off-screen
-      const desiredTop = Math.max(0, card.offsetTop - 8);
-      if (el.scrollTop > desiredTop) {
-        el.scrollTop = desiredTop;
-      }
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
+    // Always follow the bottom of new content while auto-follow is on. Never jump back to a long card's start — that makes text "bounce" to the beginning of reasoning on every new print. Long answers stay readable by scrolling manually (autoFollow turns off when you leave the bottom) or via the FAB button.
+    el.scrollTop = el.scrollHeight;
     updateScrollFab();
     requestAnimationFrame(() => { programmaticScroll = false; });
   }
