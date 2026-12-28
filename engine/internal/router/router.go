@@ -648,49 +648,68 @@ func StreamChat(ctx context.Context, t Target, req ChatRequest, onDelta func(Del
 	if req.MaxTokens == 0 {
 		req.MaxTokens = t.MaxOutput
 	}
+	if t.Backend == "cloud" && req.ReasoningEffort == "off" {
+		req.ReasoningEffort = "none"
+	}
 	if req.RepeatPenalty == nil && t.Backend != "cloud" {
 		rp := 1.12
 		req.RepeatPenalty = &rp
 	}
-	rawBody, err := json.Marshal(req)
-	if err != nil {
-		return StreamResult{}, err
-	}
-	streamCtx, cancelStream := context.WithCancel(ctx)
-	defer cancelStream()
-	httpReq, err := http.NewRequestWithContext(streamCtx, "POST", t.BaseURL+"/chat/completions", bytes.NewReader(rawBody))
-	if err != nil {
-		return StreamResult{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if t.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+t.APIKey)
-	}
-	if t.Backend == "colab" {
-		httpReq.Header.Set("ngrok-skip-browser-warning", "true")
-	}
-	if t.Backend == "cloud" && strings.Contains(strings.ToLower(t.BaseURL), "openrouter.ai") {
-		httpReq.Header.Set("HTTP-Referer", "https://github.com/LeonidYasin/bionicforge")
-		httpReq.Header.Set("X-Title", "BionicForge")
-	}
+	for attempt := 0; attempt < 2; attempt++ {
+		rawBody, err := json.Marshal(req)
+		if err != nil {
+			return StreamResult{}, err
+		}
+		streamCtx, cancelStream := context.WithCancel(ctx)
+		httpReq, err := http.NewRequestWithContext(streamCtx, "POST", t.BaseURL+"/chat/completions", bytes.NewReader(rawBody))
+		if err != nil {
+			cancelStream()
+			return StreamResult{}, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if t.APIKey != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+t.APIKey)
+		}
+		if t.Backend == "colab" {
+			httpReq.Header.Set("ngrok-skip-browser-warning", "true")
+		}
+		if t.Backend == "cloud" && strings.Contains(strings.ToLower(t.BaseURL), "openrouter.ai") {
+			httpReq.Header.Set("HTTP-Referer", "https://github.com/LeonidYasin/bionicforge")
+			httpReq.Header.Set("X-Title", "BionicForge")
+		}
 
-	client := &http.Client{Timeout: 0}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return StreamResult{}, err
-	}
-	defer resp.Body.Close()
+		client := &http.Client{Timeout: 0}
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			cancelStream()
+			return StreamResult{}, err
+		}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return StreamResult{}, fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, t.ModelID, strings.TrimSpace(string(b)))
-	}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			cancelStream()
+			errMsg := strings.TrimSpace(string(b))
+			if attempt == 0 && resp.StatusCode == 400 && req.ReasoningEffort != "" && strings.Contains(errMsg, "reasoning_effort") {
+				req.ReasoningEffort = ""
+				continue
+			}
+			return StreamResult{}, fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, t.ModelID, errMsg)
+		}
 
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if !req.Stream || !strings.Contains(ct, "text/event-stream") {
-		return decodeNonStream(resp.Body, onDelta)
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		var res StreamResult
+		var decErr error
+		if !req.Stream || !strings.Contains(ct, "text/event-stream") {
+			res, decErr = decodeNonStream(resp.Body, onDelta)
+		} else {
+			res, decErr = decodeSSEStream(resp.Body, cancelStream, onDelta)
+		}
+		resp.Body.Close()
+		cancelStream()
+		return res, decErr
 	}
-	return decodeSSEStream(resp.Body, cancelStream, onDelta)
+	return StreamResult{}, fmt.Errorf("StreamChat exhausted retries")
 }
 
 func decodeNonStream(r io.Reader, onDelta func(Delta)) (StreamResult, error) {

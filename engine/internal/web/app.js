@@ -1427,6 +1427,9 @@
     }
     els.sshPubKey.value = res.ssh_public_key || '';
     els.settingsMsg.hidden = true;
+    if (cfg.cloud_base_url && cfg.cloud_key) {
+      fetchCloudCatalog(true);
+    }
   }
 
   els.settingsForm?.addEventListener('submit', async (e) => {
@@ -1535,11 +1538,14 @@
   document.getElementById('cloud-model-sort')?.addEventListener('change', renderCloudModelPicker);
   document.getElementById('cloud-model-search')?.addEventListener('input', renderCloudModelPicker);
 
-  document.getElementById('btn-fetch-cloud-models')?.addEventListener('click', async () => {
+  async function fetchCloudCatalog(silent = false) {
     const base = els.settingsForm.elements.namedItem('cloud_base_url')?.value || '';
     const key = els.settingsForm.elements.namedItem('cloud_key')?.value || '';
-    els.settingsMsg.textContent = 'Загрузка списка моделей…';
-    els.settingsMsg.hidden = false;
+    if (!base) return;
+    if (!silent) {
+      els.settingsMsg.textContent = 'Загрузка списка моделей…';
+      els.settingsMsg.hidden = false;
+    }
     try {
       const res = await api('/api/cloud/models', {
         method: 'POST',
@@ -1560,11 +1566,17 @@
           inp.value = existing.join(', ');
         };
       }
-      els.settingsMsg.textContent = `Загружено моделей: ${state.cloudCatalog.length}. Фильтруйте (:free / провайдер), выберите нужные и нажмите «Сохранить».`;
+      if (!silent) {
+        els.settingsMsg.textContent = `Загружено моделей: ${state.cloudCatalog.length}. Фильтруйте (:free / провайдер), выберите нужные и нажмите «Сохранить».`;
+      }
     } catch (err) {
-      els.settingsMsg.textContent = `Ошибка загрузки моделей: ${err.message}`;
+      if (!silent) {
+        els.settingsMsg.textContent = `Ошибка загрузки моделей: ${err.message}`;
+      }
     }
-  });
+  }
+
+  document.getElementById('btn-fetch-cloud-models')?.addEventListener('click', () => fetchCloudCatalog(false));
 
   document.getElementById('btn-test-ssh')?.addEventListener('click', async () => {
     els.settingsMsg.textContent = 'Проверка SSH соединения с ПК…';

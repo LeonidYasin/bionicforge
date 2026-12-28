@@ -124,6 +124,15 @@ class ForgeService : Service() {
                         val pi = packageManager.getPackageInfo(packageName, 0)
                         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else pi.versionCode.toLong()
                         env["BIONICFORGE_INSTALLED_VERSION"] = "$code:${pi.versionName ?: ""}"
+                        val prefs = getSharedPreferences("bionicforge_runtime", MODE_PRIVATE)
+                        if (prefs.getLong("apk_update_time", 0L) != pi.lastUpdateTime) {
+                            val staleOverride = File(dataDir, "web_override")
+                            if (staleOverride.exists()) {
+                                staleOverride.deleteRecursively()
+                                Log.i(TAG, "Cleared stale web_override after APK update to $code")
+                            }
+                            prefs.edit().putLong("apk_update_time", pi.lastUpdateTime).apply()
+                        }
                     } catch (t: Throwable) {
                         Log.w(TAG, "Could not read installed version: ${t.message}")
                     }

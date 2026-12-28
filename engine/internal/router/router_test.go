@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -139,5 +140,34 @@ func TestFetchCloudModelsAutoDiscoveryWhenCloudModelEmpty(t *testing.T) {
 	rep := ProbeAll(cfg, "")
 	if len(rep.Models) != 2 || rep.Models[0].ModelID != "qwen/qwen3-coder:free" {
 		t.Fatalf("expected :free model sorted first when CloudModel empty, got %+v", rep.Models)
+	}
+}
+
+func TestStreamChatCloudNormalizesOffToNoneAndStripsUnsupportedEffort(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		eff, _ := req["reasoning_effort"].(string)
+		seen = append(seen, eff)
+		if eff == "none" {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":{"message":"reasoning_effort unsupported"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"OK"}}]}`))
+	}))
+	defer srv.Close()
+
+	res, err := StreamChat(context.Background(), Target{Backend: "cloud", BaseURL: srv.URL, ModelID: "test/m"}, ChatRequest{
+		Messages:        []memory.Message{{Role: "user", Content: "hi"}},
+		ReasoningEffort: "off",
+	}, nil)
+	if err != nil || res.Content != "OK" {
+		t.Fatalf("expected retry without reasoning_effort to succeed, got res=%+v err=%v", res, err)
+	}
+	if len(seen) != 2 || seen[0] != "none" || seen[1] != "" {
+		t.Fatalf("expected [none, \"\"], got %v", seen)
 	}
 }

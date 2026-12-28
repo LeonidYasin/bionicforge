@@ -476,6 +476,25 @@ func RunTurnWithPrompt(
 				emit(Event{Type: "content", Text: d.Content, Step: step})
 			}
 		})
+		if err != nil && target.Backend == "cloud" && strings.Contains(strings.ToLower(target.BaseURL), "openrouter.ai") &&
+			(strings.Contains(err.Error(), "HTTP 429") || strings.Contains(err.Error(), "HTTP 404")) &&
+			target.ModelID != "openrouter/free" && strings.HasSuffix(target.ModelID, ":free") {
+			fbTarget := target
+			fbTarget.ModelID = "openrouter/free"
+			req.Model = fbTarget.ModelID
+			emit(Event{Type: "reasoning", Text: fmt.Sprintf("[OpenRouter %s → переключение на openrouter/free…]\n", target.ModelID), Step: step})
+			if fbRes, fbErr := router.StreamChat(ctx, fbTarget, req, func(d router.Delta) {
+				if d.Reasoning != "" {
+					emit(Event{Type: "reasoning", Text: d.Reasoning, Step: step})
+				}
+				if d.Content != "" {
+					emit(Event{Type: "content", Text: d.Content, Step: step})
+				}
+			}); fbErr == nil {
+				res = fbRes
+				err = nil
+			}
+		}
 		if err != nil {
 			persistStreamErr(res, err)
 			emit(Event{Type: "error", Text: err.Error()})
