@@ -191,6 +191,9 @@
       <label for="cfg-max-steps">Макс. шагов за ход (0 = адаптивно по прогрессу)
         <input id="cfg-max-steps" type="number" name="max_agent_steps" min="0" max="200" step="1" inputmode="numeric">
       </label>
+      <label for="cfg-vision-timeout">Таймаут Vision (сек, по умолчанию 240)
+        <input id="cfg-vision-timeout" type="number" name="vision_timeout_sec" min="10" max="900" step="5" inputmode="numeric" placeholder="240">
+      </label>
       <label class="checkbox-row" for="cfg-confirm-destructive">
         <input id="cfg-confirm-destructive" type="checkbox" name="confirm_destructive">
         <span>Подтверждать опасные shell-команды перед запуском</span>
@@ -199,8 +202,23 @@
         <input id="cfg-supervisor-enabled" type="checkbox" name="supervisor_enabled">
         <span>Двухнитевой контроль (Watchdog + LLM-супервизор хода задач)</span>
       </label>
+      <label class="checkbox-row" for="cfg-supervisor-periodic">
+        <input id="cfg-supervisor-periodic" type="checkbox" name="supervisor_periodic">
+        <span>Периодический контроль супервизора каждые 5 шагов (иначе только при сбоях)</span>
+      </label>
       <label for="cfg-supervisor-model">Модель супервизора (опционально, по умолчанию активная)
         <input id="cfg-supervisor-model" type="text" name="supervisor_model" placeholder="оставьте пустым для автовыбора" autocorrect="off" autocapitalize="none" spellcheck="false">
+      </label>
+      <label for="cfg-reasoning-effort-mode">Режим reasoning_effort (PolyStrata)
+        <select id="cfg-reasoning-effort-mode" name="reasoning_effort_mode">
+          <option value="auto">auto (по фазе шага — рекомендуется)</option>
+          <option value="off">off (без размышлений)</option>
+          <option value="low">low (быстро)</option>
+          <option value="high">high (глубоко)</option>
+        </select>
+      </label>
+      <label for="cfg-max-subagents">Макс. одновременных субагентов (delegate_task)
+        <input id="cfg-max-subagents" type="number" name="max_concurrent_subagents" min="1" max="6" step="1" inputmode="numeric" placeholder="2">
       </label>
       <label for="cfg-extra-prompt">Доп. правила промпта (применяются сразу без пересборки APK)
         <textarea id="cfg-extra-prompt" name="extra_system_prompt" rows="2" placeholder="Дополнительные инструкции для агента..."></textarea>

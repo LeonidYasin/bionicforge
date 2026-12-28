@@ -1207,6 +1207,7 @@
               errBox.className = 'pill warn';
               errBox.textContent = `Ошибка: ${ev.text}`;
               card.appendChild(errBox);
+              window.BionicAndroid?.captureSnapshot?.('agent_error');
             } else if (ev.type === 'done') {
               if (!traceDet.hidden) traceSum.textContent = 'Размышления ✓';
               const sec = Math.max(1, Math.round((Date.now() - turnStartedAt) / 1000));
@@ -1231,6 +1232,7 @@
       } else {
         if (activeBody) activeBody.textContent = `Ошибка: ${err.message}`;
         sendDiagLog('error', `chat stream error: ${err.message}`);
+        window.BionicAndroid?.captureSnapshot?.('agent_error');
       }
     } finally {
       if (myTurnToken === state.turnToken) {
@@ -1454,7 +1456,10 @@
     }
     payload.confirm_destructive = Boolean(els.settingsForm.elements.namedItem('confirm_destructive').checked);
     payload.supervisor_enabled = Boolean(els.settingsForm.elements.namedItem('supervisor_enabled').checked);
+    payload.supervisor_periodic = Boolean(els.settingsForm.elements.namedItem('supervisor_periodic').checked);
     payload.max_agent_steps = Math.max(0, parseInt(payload.max_agent_steps ?? '0', 10) || 0);
+    payload.vision_timeout_sec = Math.max(0, parseInt(payload.vision_timeout_sec ?? '0', 10) || 0);
+    payload.max_concurrent_subagents = Math.max(1, parseInt(payload.max_concurrent_subagents ?? '2', 10) || 2);
     await api('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

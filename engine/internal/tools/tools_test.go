@@ -2,6 +2,7 @@ package tools
 
 import (
 	"archive/tar"
+	"encoding/json"
 	"archive/zip"
 	"compress/gzip"
 	"context"
@@ -10,10 +11,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"bionicforge/internal/config"
+	"bionicforge/internal/memory"
 )
+
+func mustJSONArgs(t *testing.T, m map[string]any) string {
+	t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
 
 func TestDownloadFileSavesPayloadCleanly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +40,7 @@ func TestDownloadFileSavesPayloadCleanly(t *testing.T) {
 	runner := &Runner{Cfg: func() config.Config { return cfg }}
 
 	dest := filepath.Join(dir, "sub", "test.apk")
-	out, err := runner.Execute(context.Background(), "download_file", `{"url":"`+srv.URL+`/test.apk","path":"`+dest+`"}`)
+	out, err := runner.Execute(context.Background(), "download_file", mustJSONArgs(t, map[string]any{"url": srv.URL + "/test.apk", "path": dest}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +70,7 @@ func TestExtractArchiveZipAndTarGz(t *testing.T) {
 	zw.Close()
 	zf.Close()
 
-	out, err := runner.Execute(context.Background(), "extract_archive", `{"archive_path":"`+zipPath+`"}`)
+	out, err := runner.Execute(context.Background(), "extract_archive", mustJSONArgs(t, map[string]any{"archive_path": zipPath}))
 	if err != nil || !strings.Contains(out, "Extracted 1 files") {
 		t.Fatalf("zip extract failed: err=%v out=%s", err, out)
 	}
@@ -78,12 +90,66 @@ func TestExtractArchiveZipAndTarGz(t *testing.T) {
 	gw.Close()
 	tf.Close()
 
-	out, err = runner.Execute(context.Background(), "extract_archive", `{"archive_path":"`+tgzPath+`","dest_dir":"`+filepath.Join(dir, "out_tgz")+`"}`)
+	out, err = runner.Execute(context.Background(), "extract_archive", mustJSONArgs(t, map[string]any{"archive_path": tgzPath, "dest_dir": filepath.Join(dir, "out_tgz")}))
 	if err != nil || !strings.Contains(out, "Extracted 1 files") {
 		t.Fatalf("tgz extract failed: err=%v out=%s", err, out)
 	}
 	b2, _ := os.ReadFile(filepath.Join(dir, "out_tgz", "sub", "a.txt"))
 	if string(b2) != "tgz-ok" {
 		t.Fatalf("unexpected tgz content: %q", string(b2))
+	}
+}
+
+func TestInspectImageHashCache(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"mock-vision","context_length":32768,"architecture":{"input_modalities":["text","image"]}}]}`))
+		case "/v1/chat/completions":
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"Screen shows Settings dialog."}}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "screen.png")
+	if err := os.WriteFile(imgPath, []byte("\x89PNG\r\n\x1a\nFAKEPNGPAYLOAD"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.DataDir = dir
+	cfg.PCBaseURL = srv.URL + "/v1"
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+
+	runner := &Runner{Cfg: func() config.Config { return cfg }, Store: store}
+	out1, err := runner.Execute(context.Background(), "inspect_image", mustJSONArgs(t, map[string]any{
+		"path":     imgPath,
+		"question": "  What   is on screen? ",
+	}))
+	if err != nil || !strings.Contains(out1, "Screen shows Settings dialog.") {
+		t.Fatalf("first inspect_image failed: err=%v out=%s", err, out1)
+	}
+	out2, err := runner.Execute(context.Background(), "inspect_image", mustJSONArgs(t, map[string]any{
+		"path":     imgPath,
+		"question": "What is on screen?",
+	}))
+	if err != nil || !strings.Contains(out2, "[Vision cached]") || !strings.Contains(out2, "Screen shows Settings dialog.") {
+		t.Fatalf("expected cached hit on 2nd call, got err=%v out=%s", err, out2)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected exactly 1 Vision HTTP call, got %d", calls.Load())
+	}
+	if len(store.ListKnowledge(10)) != 0 {
+		t.Fatalf("inspect_image cache must not pollute memory_save knowledge store")
 	}
 }

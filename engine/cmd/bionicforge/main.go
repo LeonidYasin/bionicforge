@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -63,6 +64,16 @@ func runServe(args []string) {
 	}
 	if cfg.ExtraPath != "" {
 		_ = os.Setenv("PATH", cfg.ExtraPath+":"+os.Getenv("PATH"))
+	}
+	if raw := strings.TrimSpace(os.Getenv("BIONICFORGE_INSTALLED_VERSION")); raw != "" {
+		if idx := strings.IndexByte(raw, ':'); idx > 0 {
+			if code, err := strconv.ParseInt(strings.TrimSpace(raw[:idx]), 10, 64); err == nil {
+				cfg.InstalledVersionCode = code
+			}
+			cfg.InstalledVersion = strings.TrimSpace(raw[idx+1:])
+		} else if code, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+			cfg.InstalledVersionCode = code
+		}
 	}
 	_, _ = config.EnsureSSHKey(&cfg, false)
 	_ = config.Save(cfg)

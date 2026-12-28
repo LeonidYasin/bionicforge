@@ -120,6 +120,13 @@ class ForgeService : Service() {
                     env["TMPDIR"] = cacheDir.absolutePath
                     env["BIONICFORGE_NATIVE_DIR"] = applicationInfo.nativeLibraryDir
                     env["BIONICFORGE_SDK_DIR"] = sdkDir.absolutePath
+                    try {
+                        val pi = packageManager.getPackageInfo(packageName, 0)
+                        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else pi.versionCode.toLong()
+                        env["BIONICFORGE_INSTALLED_VERSION"] = "$code:${pi.versionName ?: ""}"
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Could not read installed version: ${t.message}")
+                    }
                     shizukuBridge?.let { sb ->
                         if (sb.port > 0) {
                             env["BIONICFORGE_SHIZUKU_URL"] = "http://127.0.0.1:${sb.port}"

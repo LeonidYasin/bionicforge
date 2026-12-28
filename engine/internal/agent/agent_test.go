@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -457,5 +459,192 @@ func TestBuildSystemPromptIncludesHotPromptAndNoShizukuDiag(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("expected %q in system prompt, got:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestBuildSystemPromptStablePrefixAcrossQueries(t *testing.T) {
+	dir := t.TempDir()
+	st, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddKnowledge("lesson", "Build Rule", "Always run go test -mod=vendor ./...", "proj"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.DataDir = dir
+
+	p1 := BuildSystemPrompt(cfg, st, "run go test on engine", "")
+	p2 := BuildSystemPrompt(cfg, st, "completely different question about APK", "")
+	if p1 != p2 {
+		t.Fatalf("expected byte-for-byte identical system prompt across queries;\np1 len=%d p2 len=%d", len(p1), len(p2))
+	}
+	if strings.Contains(p1, "Always run go test") {
+		t.Fatalf("dynamic knowledge must not be injected into msgs[0] system prompt")
+	}
+	memBlock := BuildMemoryContextBlock(st, "run go test", 2000)
+	if !strings.Contains(memBlock, "Контекст из памяти:") || !strings.Contains(memBlock, "Always run go test") {
+		t.Fatalf("expected memory context block for current user message, got %q", memBlock)
+	}
+}
+
+func TestSelectReasoningEffortMapping(t *testing.T) {
+	cfg := config.Default(t.TempDir())
+	if got := SelectReasoningEffort(cfg, 1, "", 0, false); got != "high" {
+		t.Fatalf("step 1 should be high, got %q", got)
+	}
+	for _, routine := range []string{"read_file", "grep_search", "find_files", "edit_file", "write_file", "run_shell", "pc_ssh"} {
+		if got := SelectReasoningEffort(cfg, 2, routine, 0, false); got != "off" {
+			t.Fatalf("routine %s should be off, got %q", routine, got)
+		}
+		// Single file-not-found error must NOT escalate to high
+		if got := SelectReasoningEffort(cfg, 2, routine, 1, false); got != "off" {
+			t.Fatalf("single error on %s should stay off, got %q", routine, got)
+		}
+	}
+	if got := SelectReasoningEffort(cfg, 3, "read_file", 2, false); got != "high" {
+		t.Fatalf("repeated identical error >=2 should escalate to high, got %q", got)
+	}
+	if got := SelectReasoningEffort(cfg, 3, "read_file", 0, true); got != "high" {
+		t.Fatalf("watchdog trigger should escalate to high, got %q", got)
+	}
+	if got := SelectReasoningEffort(cfg, 3, "plan_steps", 0, false); got != "high" {
+		t.Fatalf("plan_steps should be high, got %q", got)
+	}
+	if got := SelectReasoningEffort(cfg, 3, "web_search", 0, false); got != "low" {
+		t.Fatalf("other tools should be low, got %q", got)
+	}
+	cfg.ReasoningEffortMode = "low"
+	if got := SelectReasoningEffort(cfg, 1, "plan_steps", 3, true); got != "low" {
+		t.Fatalf("explicit override low should win, got %q", got)
+	}
+}
+
+func TestDelegateTaskConcurrencyLimit(t *testing.T) {
+	dir := t.TempDir()
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var turn atomic.Int32
+	var inFlight, maxInFlight atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"mock-coder","context_length":32768}]}`))
+		case "/v1/chat/completions":
+			var req struct {
+				Messages []map[string]any `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			isSubagent := len(req.Messages) > 0 && strings.Contains(fmt.Sprint(req.Messages[0]["content"]), "focused subagent")
+			if isSubagent {
+				cur := inFlight.Add(1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(60 * time.Millisecond)
+				inFlight.Add(-1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"Subagent OK."}}]}`))
+				return
+			}
+			n := turn.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"d1","type":"function","function":{"name":"delegate_task","arguments":"{\"role\":\"R1\",\"prompt\":\"P1\"}"}},{"id":"d2","type":"function","function":{"name":"delegate_task","arguments":"{\"role\":\"R2\",\"prompt\":\"P2\"}"}},{"id":"d3","type":"function","function":{"name":"delegate_task","arguments":"{\"role\":\"R3\",\"prompt\":\"P3\"}"}},{"id":"d4","type":"function","function":{"name":"delegate_task","arguments":"{\"role\":\"R4\",\"prompt\":\"P4\"}"}}]}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"All 4 delegated."}}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.PCBaseURL = srv.URL + "/v1"
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+	cfg.MaxConcurrentSubagents = 2
+	cfg.SupervisorEnabled = false
+
+	sess := &memory.Session{ID: "ses_cap"}
+	if err := RunTurn(context.Background(), cfg, store, sess, "run 4 subagents", nil, "", nil, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := maxInFlight.Load(); got > 2 {
+		t.Fatalf("expected max 2 concurrent delegate_task executions, got %d", got)
+	}
+}
+
+func TestSupervisorAnomalyOnlyAndSingleSlotServer(t *testing.T) {
+	dir := t.TempDir()
+	store, err := memory.NewStore(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Single-slot serialized OpenAI stub (matches PolyStrata's 1-request-at-a-time queue)
+	var slotMu sync.Mutex
+	var stepCount, supCalls atomic.Int32
+	var seenEfforts []string
+	var effMu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"mock-coder","context_length":32768}]}`))
+		case "/v1/chat/completions":
+			slotMu.Lock()
+			defer slotMu.Unlock()
+			var req struct {
+				ReasoningEffort string           `json:"reasoning_effort"`
+				Messages        []map[string]any `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if len(req.Messages) > 0 && strings.Contains(fmt.Sprint(req.Messages[0]["content"]), "strict Supervisor") {
+				supCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"OK"}}]}`))
+				return
+			}
+			effMu.Lock()
+			seenEfforts = append(seenEfforts, req.ReasoningEffort)
+			effMu.Unlock()
+			n := stepCount.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n <= 6 {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"c` + fmt.Sprint(n) + `","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"go.mod\"}"}}]}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"Done 6 healthy steps."}}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example\n"), 0o644)
+	cfg := config.Default(dir)
+	cfg.WorkspaceDir = dir
+	cfg.DataDir = dir
+	cfg.PCBaseURL = srv.URL + "/v1"
+	cfg.PhoneBaseURL = ""
+	cfg.TubePilotURL = ""
+	cfg.TitaniumURL = ""
+	cfg.SupervisorEnabled = true
+	cfg.SupervisorPeriodic = false
+
+	sess := &memory.Session{ID: "ses_slot"}
+	if err := RunTurn(context.Background(), cfg, store, sess, "check 6 times", nil, "", nil, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if supCalls.Load() != 0 {
+		t.Fatalf("expected 0 periodic supervisor calls on healthy run when SupervisorPeriodic=false, got %d", supCalls.Load())
+	}
+	if len(seenEfforts) < 3 || seenEfforts[0] != "high" || seenEfforts[1] != "off" {
+		t.Fatalf("expected step 1 effort=high then step 2 effort=off, got %v", seenEfforts)
 	}
 }

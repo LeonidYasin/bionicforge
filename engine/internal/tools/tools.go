@@ -24,7 +24,9 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"bionicforge/internal/config"
@@ -1075,6 +1077,18 @@ func inspectImage(ctx context.Context, cfg config.Config, rawPath, question stri
 	if len(raw) > 12*1024*1024 {
 		return fmt.Sprintf("error: image %s exceeds 12 MB limit (%d bytes)", p, len(raw))
 	}
+	q := strings.TrimSpace(question)
+	if q == "" {
+		q = "Describe everything clearly shown in this image, including any visible UI elements, errors, and text."
+	}
+	normQ := strings.Join(strings.Fields(strings.ToLower(q)), " ")
+	imgSum := sha256.Sum256(raw)
+	qSum := sha256.Sum256([]byte(normQ))
+	cacheKey := hex.EncodeToString(imgSum[:]) + ":" + hex.EncodeToString(qSum[:12])
+	if cached, ok := lookupVisionCache(cfg.DataDir, cacheKey); ok {
+		return "[Vision cached]\n" + cached
+	}
+
 	dataURL := encodeVisionDataURL(raw, p)
 	rep := router.ProbeAll(cfg, ResolveTitaniumToken(cfg))
 	target, err := router.ResolveTarget(cfg, rep, "auto", true)
@@ -1084,11 +1098,11 @@ func inspectImage(ctx context.Context, cfg config.Config, rawPath, question stri
 	if !target.Vision {
 		return fmt.Sprintf("error: resolved model %s (%s) does not support image input", target.ModelID, target.Backend)
 	}
-	q := strings.TrimSpace(question)
-	if q == "" {
-		q = "Describe everything clearly shown in this image, including any visible UI elements, errors, and text."
+	timeoutSec := cfg.VisionTimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 240
 	}
-	visCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	visCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 	res, err := router.StreamChat(visCtx, target, router.ChatRequest{
 		Model: target.ModelID,
@@ -1109,7 +1123,90 @@ func inspectImage(ctx context.Context, cfg config.Config, rawPath, question stri
 	if ans == "" {
 		ans = strings.TrimSpace(res.ReasoningContent)
 	}
+	if ans != "" {
+		saveVisionCache(cfg.DataDir, cacheKey, ans)
+	}
 	return fmt.Sprintf("[Vision %s/%s]\n%s", target.Backend, target.ModelID, ans)
+}
+
+var visionCacheMu sync.Mutex
+
+type visionCacheEntry struct {
+	Key       string `json:"key"`
+	Answer    string `json:"answer"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+func loadVisionCacheLocked(path string) []visionCacheEntry {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var entries []visionCacheEntry
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	return entries
+}
+
+func lookupVisionCache(dataDir, key string) (string, bool) {
+	if strings.TrimSpace(dataDir) == "" {
+		return "", false
+	}
+	visionCacheMu.Lock()
+	defer visionCacheMu.Unlock()
+	p := filepath.Join(dataDir, "vision_cache.json")
+	entries := loadVisionCacheLocked(p)
+	for i := range entries {
+		if entries[i].Key == key && strings.TrimSpace(entries[i].Answer) != "" {
+			entries[i].UpdatedAt = time.Now().UnixNano()
+			if b, err := json.Marshal(entries); err == nil {
+				_ = os.WriteFile(p, b, 0o644)
+			}
+			return entries[i].Answer, true
+		}
+	}
+	return "", false
+}
+
+func saveVisionCache(dataDir, key, answer string) {
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(answer) == "" {
+		return
+	}
+	visionCacheMu.Lock()
+	defer visionCacheMu.Unlock()
+	_ = os.MkdirAll(dataDir, 0o755)
+	p := filepath.Join(dataDir, "vision_cache.json")
+	entries := loadVisionCacheLocked(p)
+	now := time.Now().UnixNano()
+	updated := false
+	for i := range entries {
+		if entries[i].Key == key {
+			entries[i].Answer = answer
+			entries[i].UpdatedAt = now
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		entries = append(entries, visionCacheEntry{Key: key, Answer: answer, UpdatedAt: now})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].UpdatedAt > entries[j].UpdatedAt
+	})
+	const maxEntries = 200
+	const maxBytes = 10 * 1024 * 1024
+	if len(entries) > maxEntries {
+		entries = entries[:maxEntries]
+	}
+	for len(entries) > 0 {
+		b, err := json.Marshal(entries)
+		if err == nil && len(b) <= maxBytes {
+			_ = os.WriteFile(p, b, 0o644)
+			return
+		}
+		entries = entries[:len(entries)-1]
+	}
 }
 
 func encodeVisionDataURL(raw []byte, path string) string {

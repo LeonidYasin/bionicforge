@@ -109,22 +109,51 @@ func BuildSystemPrompt(cfg config.Config, store *memory.Store, userQuery, summar
 	if hot := tools.ReadHotPromptExtras(cfg.WorkspaceDir, cfg.DataDir); hot != "" {
 		fmt.Fprintf(&sb, "\nHot Prompt Addenda (.bionicforge/prompt.md):\n%s\n", hot)
 	}
-
-	if userQuery != "" && store != nil {
-		hits := store.SearchKnowledge(userQuery, 2)
-		if len(hits) > 0 {
-			sb.WriteString("\nRelevant Project Memory:\n")
-			for _, h := range hits {
-				fmt.Fprintf(&sb, "- [%s] %s: %s\n", h.Item.Kind, h.Item.Title, capStr(h.Item.Content, 240))
-			}
-		}
-	}
 	if summary != "" {
 		sb.WriteString("\nPrior Conversation Summary:\n")
 		sb.WriteString(summary)
 		sb.WriteByte('\n')
 	}
 	return sb.String()
+}
+
+// BuildMemoryContextBlock formats relevant RAG knowledge for injection into the current user turn
+// (keeping msgs[0] system prompt byte-for-byte stable for server KV prefix caching).
+func BuildMemoryContextBlock(store *memory.Store, userQuery string, maxChars int) string {
+	if store == nil || strings.TrimSpace(userQuery) == "" {
+		return ""
+	}
+	hits := store.SearchKnowledge(userQuery, 2)
+	if len(hits) == 0 {
+		return ""
+	}
+	if maxChars <= 0 {
+		maxChars = 2000
+	}
+	var sb strings.Builder
+	sb.WriteString("Контекст из памяти:\n")
+	for _, h := range hits {
+		fmt.Fprintf(&sb, "- [%s] %s: %s\n", h.Item.Kind, h.Item.Title, capStr(h.Item.Content, 360))
+	}
+	return strings.TrimSpace(capStr(sb.String(), maxChars))
+}
+
+// SelectReasoningEffort chooses PolyStrata reasoning_effort (off | low | high) per step.
+func SelectReasoningEffort(cfg config.Config, step int, lastTool string, sameErrCount int, watchdogTriggered bool) string {
+	mode := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffortMode))
+	switch mode {
+	case "off", "low", "medium", "high":
+		return mode
+	}
+	if step <= 1 || watchdogTriggered || sameErrCount >= 2 || lastTool == "plan_steps" || lastTool == "delegate_task" {
+		return "high"
+	}
+	switch lastTool {
+	case "read_file", "grep_search", "find_files", "edit_file", "write_file", "run_shell", "pc_ssh":
+		return "off"
+	default:
+		return "low"
+	}
 }
 
 func CompactSession(ctx context.Context, cfg config.Config, store *memory.Store, target router.Target, sess *memory.Session, force bool) (bool, int, error) {
@@ -262,9 +291,15 @@ func RunTurnWithPrompt(
 		sess.Workspace = cfg.WorkspaceDir
 	}
 
+	memBlock := BuildMemoryContextBlock(store, userText, 2000)
+	effectiveUserText := userText
+	if memBlock != "" && strings.TrimSpace(userText) != "" {
+		effectiveUserText = userText + "\n\n" + memBlock
+	}
+
 	// Build user message (multimodal if images attached)
 	if len(imageURLs) > 0 {
-		parts := []any{map[string]any{"type": "text", "text": userText}}
+		parts := []any{map[string]any{"type": "text", "text": effectiveUserText}}
 		for _, u := range imageURLs {
 			parts = append(parts, map[string]any{
 				"type":      "image_url",
@@ -276,10 +311,10 @@ func RunTurnWithPrompt(
 			Content:   parts,
 			Timestamp: time.Now().Unix(),
 		})
-	} else if strings.TrimSpace(userText) != "" {
+	} else if strings.TrimSpace(effectiveUserText) != "" {
 		sess.Messages = append(sess.Messages, memory.Message{
 			Role:      "user",
-			Content:   userText,
+			Content:   effectiveUserText,
 			Timestamp: time.Now().Unix(),
 		})
 	}
@@ -357,6 +392,12 @@ func RunTurnWithPrompt(
 	consecutiveErrs := 0
 	emptyBgStreak := 0
 	lastSupervisorStep := 0
+	lastTool := ""
+	lastErrSig := ""
+	sameErrCount := 0
+	lastWatchdog := false
+	sawErr := false
+	hadRecovery := false
 	toolDefs := tools.Definitions()
 
 	for step := 1; step <= softBudget; step++ {
@@ -369,6 +410,9 @@ func RunTurnWithPrompt(
 		msgs := make([]memory.Message, 0, len(sess.Messages)+2)
 		msgs = append(msgs, memory.Message{Role: "system", Content: sysPrompt})
 		msgs = append(msgs, sess.Messages...)
+
+		effort := SelectReasoningEffort(cfg, step, lastTool, sameErrCount, lastWatchdog)
+		emit(Event{Type: "effort", Step: step, Text: effort, Tool: lastTool})
 
 		var temp *float64
 		var pres *float64
@@ -398,6 +442,7 @@ func RunTurnWithPrompt(
 			MaxTokens:       target.MaxOutput,
 			Temperature:     temp,
 			PresencePenalty: pres,
+			ReasoningEffort: effort,
 			Stream:          true,
 		}
 
@@ -486,6 +531,9 @@ func RunTurnWithPrompt(
 		_ = store.SaveSession(*sess)
 
 		if len(res.ToolCalls) == 0 {
+			if store != nil && hadRecovery && len(stepTrace) >= 3 {
+				distillRecoveryLesson(store, cfg.WorkspaceDir, userText, stepTrace)
+			}
 			tok := res.PromptTokens + res.CompletionTokens
 			if tok == 0 {
 				tok = EstimateSessionTokens(sess)
@@ -497,7 +545,7 @@ func RunTurnWithPrompt(
 		sig := toolCallSig(res.ToolCalls)
 		sigHistory = append(sigHistory, sig)
 
-		// Execute batches of delegate_task calls concurrently when multiple subagents are requested at once
+		// Execute batches of delegate_task calls concurrently up to MaxConcurrentSubagents (default 2)
 		delegateOutputs := make([]string, len(res.ToolCalls))
 		delegateCount := 0
 		for _, tc := range res.ToolCalls {
@@ -506,6 +554,11 @@ func RunTurnWithPrompt(
 			}
 		}
 		if delegateCount >= 2 {
+			maxConc := cfg.MaxConcurrentSubagents
+			if maxConc <= 0 {
+				maxConc = 2
+			}
+			sem := make(chan struct{}, maxConc)
 			var dwg sync.WaitGroup
 			for i, tc := range res.ToolCalls {
 				if tc.Function.Name == "delegate_task" && validateToolArgs(tc.Function.Name, tc.Function.Arguments) == "" {
@@ -514,6 +567,8 @@ func RunTurnWithPrompt(
 					dwg.Add(1)
 					go func(idx int, call memory.ToolCall) {
 						defer dwg.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
 						out, _ := runner.Execute(ctx, call.Function.Name, call.Function.Arguments)
 						delegateOutputs[idx] = out
 					}(i, tc)
@@ -607,10 +662,24 @@ func RunTurnWithPrompt(
 
 			trimmedOut := strings.TrimSpace(out)
 			isErr := strings.HasPrefix(trimmedOut, "exit=") || strings.HasPrefix(trimmedOut, "error:") || strings.HasPrefix(trimmedOut, "SSH ")
+			lastTool = tc.Function.Name
 			if isErr {
 				consecutiveErrs++
+				sawErr = true
+				errSig := tc.Function.Name + ":" + summarizeToolOutForSupervisor(out)
+				if errSig == lastErrSig {
+					sameErrCount++
+				} else {
+					lastErrSig = errSig
+					sameErrCount = 1
+				}
 			} else {
+				if sawErr {
+					hadRecovery = true
+				}
 				consecutiveErrs = 0
+				lastErrSig = ""
+				sameErrCount = 0
 			}
 
 			emit(Event{Type: "tool_end", Tool: tc.Function.Name, Why: why, Output: capStr(out, 1200), Tokens: EstimateSessionTokens(sess), Window: target.ContextWindow, Step: step})
@@ -625,9 +694,13 @@ func RunTurnWithPrompt(
 			stepTrace = append(stepTrace, stepTraceItem{Step: step, Tool: tc.Function.Name, Why: why, Out: out, Err: isErr})
 		}
 
-		// Supervisor Thread (Critic / Watchdog) checks trajectory periodically or on anomalies
+		lastWatchdog = watchdogTriggered
+
+		// Supervisor Thread: anomaly-only by default (periodic mode is opt-in via cfg.SupervisorPeriodic)
 		recentErrs := countRecentErrors(stepTrace, 6)
-		if cfg.SupervisorEnabled && (watchdogTriggered || consecutiveErrs >= 2 || (recentErrs >= 2 && step-lastSupervisorStep >= 2) || (step-lastSupervisorStep >= 5 && len(stepTrace) >= 4)) {
+		anomalyTrigger := watchdogTriggered || sameErrCount >= 2 || consecutiveErrs >= 2 || (recentErrs >= 2 && step-lastSupervisorStep >= 2)
+		periodicTrigger := cfg.SupervisorPeriodic && step-lastSupervisorStep >= 5 && len(stepTrace) >= 4
+		if cfg.SupervisorEnabled && (anomalyTrigger || periodicTrigger) {
 			lastSupervisorStep = step
 			verdict, correction, ok := runSupervisorCheck(ctx, cfg, rep, target, userText, currentPlan, stepTrace)
 			if ok {
@@ -694,4 +767,30 @@ func capStr(s string, max int) string {
 
 func WorkspaceName(ws string) string {
 	return filepath.Base(ws)
+}
+
+func distillRecoveryLesson(store *memory.Store, ws, userGoal string, trace []stepTraceItem) {
+	if store == nil || len(trace) == 0 {
+		return
+	}
+	var lastErrItem, lastOkItem *stepTraceItem
+	for i := range trace {
+		if trace[i].Err {
+			lastErrItem = &trace[i]
+		} else if lastErrItem != nil {
+			lastOkItem = &trace[i]
+		}
+	}
+	if lastErrItem == nil || lastOkItem == nil {
+		return
+	}
+	title := capStr(fmt.Sprintf("Fix %s -> %s", lastErrItem.Tool, lastOkItem.Tool), 72)
+	content := fmt.Sprintf("Goal: %s | Error (%s): %s | Resolved via %s (%s)",
+		capStr(strings.TrimSpace(userGoal), 100),
+		lastErrItem.Tool,
+		summarizeToolOutForSupervisor(lastErrItem.Out),
+		lastOkItem.Tool,
+		capStr(lastOkItem.Why, 80),
+	)
+	_, _ = store.AddKnowledge("lesson", title, content, WorkspaceName(ws))
 }

@@ -90,6 +90,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/diag/screen", s.handleDiagScreenPost)
 	s.mux.HandleFunc("GET /api/diag/screen.png", s.handleDiagScreenGet)
 	s.mux.HandleFunc("GET /api/diag/snapshot", s.handleDiagSnapshot)
+	s.mux.HandleFunc("GET /api/diag/summary", s.handleDiagSummary)
 
 	subFS, _ := fs.Sub(web.Assets, ".")
 	embeddedSrv := http.FileServer(http.FS(subFS))
@@ -352,6 +353,8 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 		"app_name":      config.AppName,
 		"version":       config.AppVersion,
 		"version_code":  config.VersionCode,
+		"installed_version":     cfg.InstalledVersion,
+		"installed_version_code": cfg.InstalledVersionCode,
 		"package_id":    config.PackageID,
 		"build_variant": s.buildVariant,
 		"purpose":       "Нативный ARM64 Go-агент и оркестратор локальных LLM (ПК по LAN + смартфон EdgeBridge AI) с долгосрочной памятью (RAG), прямым SSH на ПК и управлением браузерами через MCP.",
@@ -444,6 +447,9 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		switch ev.Type {
 		case "meta":
 			s.hub.Log("router", "info", fmt.Sprintf("routed model=%s backend=%s tokens=%d/%d", ev.Model, ev.Backend, ev.Tokens, ev.Window), nil)
+		case "effort":
+			s.hub.Log("agent", "info", fmt.Sprintf("step=%d reasoning_effort=%s prev_tool=%s", ev.Step, ev.Text, ev.Tool), nil)
+			return
 		case "tool_start":
 			s.hub.Log("tools", "info", fmt.Sprintf("tool_start %s %s", ev.Tool, ev.Args), nil)
 		case "tool_end":
@@ -625,6 +631,8 @@ func (s *Server) handleDiagSnapshot(w http.ResponseWriter, r *http.Request) {
 		"app":            config.AppName,
 		"version":        config.AppVersion,
 		"version_code":   config.VersionCode,
+		"installed_version":     cfg.InstalledVersion,
+		"installed_version_code": cfg.InstalledVersionCode,
 		"build_variant":  s.buildVariant,
 		"probe":          probe,
 		"ui_state":       uiState,
@@ -632,5 +640,50 @@ func (s *Server) handleDiagSnapshot(w http.ResponseWriter, r *http.Request) {
 		"sessions_count": len(sessions),
 		"active_session": activeSess,
 		"recent_logs":    s.hub.Logs(100, ""),
+	})
+}
+
+func (s *Server) handleDiagSummary(w http.ResponseWriter, r *http.Request) {
+	cfg := s.getConfig()
+	uiState, screen := s.hub.State()
+	sessions := s.store.ListSessions()
+	var activeID string
+	if uiState.SessionID != "" {
+		activeID = uiState.SessionID
+	} else if len(sessions) > 0 {
+		activeID = sessions[0].ID
+	}
+	var activeTitle string
+	for _, sess := range sessions {
+		if sess.ID == activeID {
+			activeTitle = sess.Title
+			break
+		}
+	}
+	var recentErrors []diag.Entry
+	levelCounts := map[string]int{}
+	for _, e := range s.hub.Logs(400, "") {
+		levelCounts[e.Level] = levelCounts[e.Level] + 1
+		if strings.EqualFold(e.Level, "error") || strings.EqualFold(e.Level, "warn") {
+			recentErrors = append(recentErrors, e)
+		}
+	}
+	if len(recentErrors) > 10 {
+		recentErrors = recentErrors[len(recentErrors)-10:]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"app":            config.AppName,
+		"version":        config.AppVersion,
+		"version_code":   config.VersionCode,
+		"installed_version":     cfg.InstalledVersion,
+		"installed_version_code": cfg.InstalledVersionCode,
+		"build_variant":  s.buildVariant,
+		"sessions_count": len(sessions),
+		"active_session": map[string]any{"id": activeID, "title": activeTitle},
+		"screen":         screen,
+		"ui_last_error":  uiState.LastError,
+		"streaming":      uiState.Streaming,
+		"level_counts":   levelCounts,
+		"recent_errors":  recentErrors,
 	})
 }

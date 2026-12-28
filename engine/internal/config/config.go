@@ -15,8 +15,8 @@ import (
 
 const (
 	AppName     = "BionicForge"
-	AppVersion  = "1.2.10"
-	VersionCode = 22
+	AppVersion  = "1.2.14"
+	VersionCode = 26
 	PackageID   = "com.bionicforge.agent"
 )
 
@@ -40,8 +40,11 @@ type Config struct {
 	CloudModel         string      `json:"cloud_model"`
 	RouteMode          string      `json:"route_mode"`   // auto | pc | phone | cloud
 	ActiveModel        string      `json:"active_model"` // auto | pc/<id> | phone/<id> | cloud/<id>
-	SupervisorEnabled  bool        `json:"supervisor_enabled"`
-	SupervisorModel    string      `json:"supervisor_model,omitempty"`
+	SupervisorEnabled      bool        `json:"supervisor_enabled"`
+	SupervisorPeriodic     bool        `json:"supervisor_periodic"`
+	SupervisorModel        string      `json:"supervisor_model,omitempty"`
+	MaxConcurrentSubagents int         `json:"max_concurrent_subagents,omitempty"`
+	ReasoningEffortMode    string      `json:"reasoning_effort_mode,omitempty"` // auto | off | low | high
 	SSHHost            string      `json:"ssh_host"`
 	SSHUser            string      `json:"ssh_user"`
 	SSHKeyPath         string      `json:"ssh_key_path"`
@@ -51,8 +54,12 @@ type Config struct {
 	CustomMCP          []MCPConfig `json:"custom_mcp,omitempty"`
 	ExtraPath          string      `json:"extra_path"`
 	MaxAgentSteps      int         `json:"max_agent_steps"`
+	VisionTimeoutSec   int         `json:"vision_timeout_sec,omitempty"` // seconds; <=0 falls back to default (240)
 	ConfirmDestructive bool        `json:"confirm_destructive"`
 	ExtraSystemPrompt  string      `json:"extra_system_prompt,omitempty"`
+	// InstalledVersion / InstalledVersionCode are runtime-only (set from the host app via env); never persisted.
+	InstalledVersion    string      `json:"-"`
+	InstalledVersionCode int64      `json:"-"`
 }
 
 func Default(dataDir string) Config {
@@ -80,13 +87,17 @@ func Default(dataDir string) Config {
 		EmbedBaseURL:       "http://127.0.0.1:8080/v1",
 		RouteMode:          "auto",
 		ActiveModel:        "auto",
-		SupervisorEnabled:  true,
+		SupervisorEnabled:      true,
+		SupervisorPeriodic:     false,
+		MaxConcurrentSubagents: 2,
+		ReasoningEffortMode:    "auto",
 		SSHHost:            "192.168.0.50:22",
 		SSHUser:            "l",
 		SSHKeyPath:         filepath.Join(dataDir, "ssh_id_ed25519"),
 		TubePilotURL:       "http://127.0.0.1:8778/mcp",
 		TitaniumURL:        "http://127.0.0.1:8775/mcp",
 		MaxAgentSteps:      0, // 0 = dynamic progress-driven budget
+		VisionTimeoutSec:   240,
 		ConfirmDestructive: true,
 	}
 }
